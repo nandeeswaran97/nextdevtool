@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -374,6 +374,16 @@ test('check_edit warns about what an edit broke, and only that', async (t) => {
 
   assert.match(await call('check_edit'), /^No scanned source file differs/);
   await assert.rejects(call('check_edit', { checkpoint: 'yes' }), /must be true or false/);
+});
+
+test('a file saved during the first scan and then deleted is noticed', async (t) => {
+  const { root, call } = await setup(t, { 'app/brief/page.tsx': 'export default function BriefPage() { return <p>Brief</p>; }' });
+  const file = path.join(root, 'app/brief/page.tsx');
+  const later = new Date(Date.now() + 60_000);
+  await utimes(file, later, later);
+  assert.match(await call('list_routes'), /\/brief/);
+  await rm(file);
+  assert.doesNotMatch(await call('list_routes'), /\/brief/);
 });
 
 test('check_edit compares with git, so earlier edits and a restart do not hide anything', async (t) => {

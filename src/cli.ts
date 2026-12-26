@@ -107,7 +107,7 @@ async function runMcp(directory: string, app: string | undefined, target: string
     version,
     instructions: INSTRUCTIONS,
     tools: TOOLS,
-    callTool: (name, args) => tools.call(name, args),
+    callTool: (name, args, client) => tools.call(name, args, client),
     input: process.stdin,
     output: process.stdout,
   });

@@ -13,14 +13,18 @@ import { LayoutPanel } from './panels/LayoutPanel';
 import { LivePanel } from './panels/LivePanel';
 import { MiddlewarePanel } from './panels/MiddlewarePanel';
 import { NetworkPanel } from './panels/NetworkPanel';
+import { NotesPanel } from './panels/NotesPanel';
 import { OverviewPanel } from './panels/OverviewPanel';
 import { PackagesPanel } from './panels/PackagesPanel';
 import { PagesPanel } from './panels/PagesPanel';
 import { RoutesPanel } from './panels/RoutesPanel';
+import { createNotes } from './notes';
 import { createProjectSnapshot } from './snapshot';
 
 export function App() {
-  const { snapshot, loading, error, live, logs } = createProjectSnapshot();
+  const { snapshot, loading, error, live, logs, notesRevision } = createProjectSnapshot();
+  // A new scan can change which notes are about changed code.
+  const notes = createNotes(() => [notesRevision(), snapshot()?.generatedAt]);
   const [section, setSection] = createSignal<SectionId>('overview');
 
   return (
@@ -49,7 +53,7 @@ export function App() {
               live={live() !== null}
               section={section()}
               onSelect={setSection}
-              count={(id) => sectionCount(current(), id, live())}
+              count={(id) => id === 'memory' ? notes.notes.length : sectionCount(current(), id, live())}
             />
             <div class="min-w-0 flex-1">
               <main class="mx-auto flex w-full max-w-6xl flex-col gap-4 px-4 py-6 sm:px-6" data-section={section()}>
@@ -98,6 +102,9 @@ export function App() {
                   </Match>
                   <Match when={section() === 'env'}>
                     <EnvPanel envVariables={current().envVariables} />
+                  </Match>
+                  <Match when={section() === 'memory'}>
+                    <NotesPanel state={notes} routes={current().routes} />
                   </Match>
                   <Match when={section() === 'live'}>
                     <LivePanel live={live()} logs={logs()} snapshot={current()} />

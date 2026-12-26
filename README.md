@@ -15,6 +15,7 @@ A local dashboard for Next.js projects. It reads your source and shows the route
 - **Environment variables** - See names and where they are read. Values are never shown.
 - **Assets** - Find files in `public/` that no source file or stylesheet names
 - **Code search for agents** - An MCP server that lets a coding agent find components, screen text, requests and API handlers by file and line
+- **Agent memory** - Notes that coding agents save, share and find again next to the code they are about, with a page to manage them
 - **Live** - Follow routes, errors and logs from a running Next.js 16 dev server
 
 ## 🚀 Quick Start
@@ -144,6 +145,10 @@ In a monorepo with several Next.js apps, start it at the root. The agent gets th
 | `check_edit` | After an edit, warns about lost pages and API routes, pages that became dynamic, env variables that can reach the browser, requests without a handler and syntax errors | `{}` |
 | `dev_server` | Asks the running dev server for compile problems, errors in open pages and the last log lines | `{ "logs": 50 }` |
 | `read_symbol` | Returns one function or component instead of the whole file | `{ "name": "UserCard" }` |
+| `list_notes` | Reads the project memory, all of it or by words, kind, route, name or file | `{ "route": "/checkout" }` |
+| `add_note` | Saves a note, linked to a route, name or file, or about the whole project | `{ "text": "…", "kind": "decision", "name": "placeOrder" }` |
+| `edit_note` | Changes a note, or confirms that it is still true | `{ "id": "k3f9a2", "version": 1, "confirm": true }` |
+| `delete_note` | Deletes a note | `{ "id": "k3f9a2", "version": 1 }` |
 
 `search_code` filters by `kind`, `in` (client or server), `route`, `url`, `inside` and `path`. `inside` takes the name of a function, call or element, so `{ "kind": "fetch", "inside": "useEffect" }` finds requests made in an effect. Shortened names work too: `usr card` finds `UserCard`. For text that comes from a JSON translation file, the result is the `t()` call that shows it.
 
@@ -157,7 +162,18 @@ For the current git changes, `change_impact` compares each function, component, 
 
 Long lists can be paged with `limit` and `offset`; `change_impact` also takes `list`, such as `{ "name": "Button", "list": "pages", "offset": 25 }`. An answer stops at 30,000 characters. Values that look like credentials written in the source, such as `process.env.KEY ?? "sk-..."`, are shown as `[masked]`. This catches common formats, not every secret.
 
-The server never changes your project. `check_edit` writes the committed source to a temporary folder, scans it and deletes it. The server covers the app and the workspace packages the app imports, and picks up saved files on the next call. It does not run your code or read `.env` files.
+The server never changes your source. The only thing it writes in your project is the memory described below. `check_edit` writes the committed source to a temporary folder, scans it and deletes it. The server covers the app and the workspace packages the app imports, and picks up saved files on the next call. It does not run your code or read `.env` files.
+
+### Agent memory
+
+Agents forget what they learned when a session ends. With the note tools above they save decisions, warnings, unfinished work and remarks, and every agent that uses the MCP server on the project reads the same notes.
+
+- **Notes come back with the code.** A note linked to a route, name or file is added to the answer when an agent looks up that code with `route_context`, `read_symbol`, `find_references`, `trace_api` or `change_impact`.
+- **Old notes are marked.** When the linked code changes or is gone, the note says "check again" until someone confirms or edits it. Comments and formatting do not count. A note on a route follows the page or handler file itself, not everything it imports.
+- **You stay in charge.** The Agent memory page of the dashboard shows all notes. Search, add, edit, pin or delete them there. Changes by agents appear while the page is open.
+- **Nothing is overwritten.** Several agents and the dashboard can write at once. A change based on an older version of a note is refused.
+
+The notes are in `.nextdevtool/memory.json` in the folder of the Next.js app. The folder is created with the first note and keeps itself out of git. To share the notes with your team, delete `.nextdevtool/.gitignore` and commit `memory.json`. Values that look like credentials are masked before saving, in common formats only, so read the file before you share it.
 
 ### Host the dashboard behind an authenticated proxy
 
