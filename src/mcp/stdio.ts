@@ -6,6 +6,7 @@ const MODERN_VERSIONS = ['2026-07-28'];
 /** Revisions that open with an `initialize` request, newest first. */
 const LEGACY_VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
 const VERSION_KEY = 'io.modelcontextprotocol/protocolVersion';
+const CLIENT_KEY = 'io.modelcontextprotocol/clientInfo';
 const LIST_TTL_MS = 3_600_000;
 
 export interface McpTool {
@@ -13,6 +14,8 @@ export interface McpTool {
   title: string;
   description: string;
   inputSchema: Record<string, unknown>;
+  /** What a tool that writes does. Without it, the tool only reads. */
+  writes?: 'adds' | 'changes';
 }
 
 export interface McpServerOptions {
@@ -20,8 +23,8 @@ export interface McpServerOptions {
   version: string;
   instructions: string;
   tools: readonly McpTool[];
-  /** Returns the text for the agent. A thrown error is reported as a failed tool call. */
-  callTool: (name: string, args: Record<string, unknown>) => Promise<string>;
+  /** Returns the text for the agent. `client` is the name the agent gave itself. A thrown error is reported as a failed tool call. */
+  callTool: (name: string, args: Record<string, unknown>, client?: string) => Promise<string>;
   input: Readable;
   output: Writable;
 }
@@ -47,12 +50,15 @@ export async function serveMcp(options: McpServerOptions): Promise<void> {
   const capabilities = { tools: {} };
   const running = new Map<string | number, Promise<void>>();
   const cancelled = new Set<string | number>();
+  let client: string | undefined;
+  const clientName = (info: unknown) => isObject(info) && typeof info.name === 'string' ? info.name : undefined;
   const send = (message: JsonObject) => output.write(`${JSON.stringify({ jsonrpc: '2.0', ...message })}\n`);
 
   const handle = async (method: string, params: JsonObject): Promise<JsonObject> => {
     switch (method) {
       case 'initialize': {
         const asked = params.protocolVersion;
+        client = clientName(params.clientInfo);
         return {
           protocolVersion: typeof asked === 'string' && LEGACY_VERSIONS.includes(asked) ? asked : LEGACY_VERSIONS[0]!,
           capabilities,
@@ -66,7 +72,10 @@ export async function serveMcp(options: McpServerOptions): Promise<void> {
         return { supportedVersions: MODERN_VERSIONS, capabilities, instructions: options.instructions, ttlMs: LIST_TTL_MS, cacheScope: 'public' };
       case 'tools/list':
         return {
-          tools: tools.map((tool) => ({ ...tool, annotations: { readOnlyHint: true, openWorldHint: false } })),
+          tools: tools.map(({ writes, ...tool }) => ({
+            ...tool,
+            annotations: { readOnlyHint: !writes, ...(writes ? { destructiveHint: writes === 'changes' } : {}), openWorldHint: false },
+          })),
           ttlMs: LIST_TTL_MS,
           cacheScope: 'public',
         };
@@ -76,8 +85,9 @@ export async function serveMcp(options: McpServerOptions): Promise<void> {
         if (!tool) throw new RpcError(-32602, `Unknown tool: ${String(name)}`);
         const args = params.arguments ?? {};
         if (!isObject(args)) throw new RpcError(-32602, 'Tool arguments must be an object.');
+        const meta = isObject(params._meta) ? params._meta : {};
         try {
-          return { content: [{ type: 'text', text: await options.callTool(tool.name, args) }], isError: false };
+          return { content: [{ type: 'text', text: await options.callTool(tool.name, args, clientName(meta[CLIENT_KEY]) ?? client) }], isError: false };
         } catch (error) {
           return { content: [{ type: 'text', text: error instanceof Error ? error.message : String(error) }], isError: true };
         }

@@ -8,6 +8,8 @@ import { routeFiles } from './search.js';
 export interface RouteUse {
   /** Components the route renders, nearest to the page first. */
   components: { file: IndexedFile; definition: Definition }[];
+  /** Everything it uses by name, components included, in the same order. */
+  declarations: { file: IndexedFile; definition: Definition }[];
   actions: ApiEndpointInfo[];
   facts: { file: IndexedFile; site: FactSite }[];
 }
@@ -63,6 +65,7 @@ export function describeRoute(index: CodeIndex, wanted: string): RouteContext {
     }
 
     const components: RouteUse['components'] = [];
+    const declarations: RouteUse['declarations'] = [];
     const actions: ApiEndpointInfo[] = [];
     const facts: RouteUse['facts'] = [];
     const read = (file: IndexedFile, inside: (position: number) => boolean) => {
@@ -101,10 +104,11 @@ export function describeRoute(index: CodeIndex, wanted: string): RouteContext {
       const place = index.definitionOf(origin);
       if (!place) continue;
       const { definition } = place;
+      declarations.push(place);
       if (definition.kind === 'component' && !starts.has(origin.file)) components.push(place);
       read(file, (position) => position >= definition.from && position < definition.end);
     }
-    return { components, actions, facts };
+    return { components, declarations, actions, facts };
   };
   return { main, around, own: collect(main), shared: collect([...around].reverse()) };
 }

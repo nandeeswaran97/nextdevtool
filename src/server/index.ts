@@ -9,10 +9,12 @@ import open from 'open';
 import type { DevServerHint, DevServerStatus, ProjectSnapshot, VisualizerOptions, VisualizerServer } from '../types.js';
 import { redactSnapshotEnv } from '../ui/env.js';
 import { SnapshotWatcher } from '../watcher/snapshotWatcher.js';
+import { NoteStore } from '../memory/store.js';
 import { startLiveFeed, type LiveFeed } from './liveFeed.js';
 import { listenOnFreePort } from './listen.js';
 import { assertAllowedTarget, DEFAULT_PROBE_PORTS, resolveDevServerTarget, runningDevPort } from './resolveTarget.js';
 import { readTryPayload } from './tryProxy.js';
+import { noteRoutes, watchNotes } from './notes.js';
 import { joinSections, patchBetween, sectionsOf, type SnapshotSections } from './snapshotSections.js';
 import { dashboardProtection, readBoundedText } from './security.js';
 
@@ -53,6 +55,7 @@ export async function startVisualizerServer(options: VisualizerOptions): Promise
   const { projectRoot, port, host = '127.0.0.1', openBrowser } = options;
   if (options.targetUrl !== undefined) assertAllowedTarget(options.targetUrl, options.allowRemoteTarget);
   const watcher = new SnapshotWatcher(projectRoot, options.workspace, options.evaluateConfig === true);
+  const notes = new NoteStore(projectRoot, options.workspace?.root);
   const app = new Hono();
   let dashboardPort = port;
   app.use('*', dashboardProtection(host, () => dashboardPort, options.authenticatedProxyOrigin));
@@ -82,6 +85,8 @@ export async function startVisualizerServer(options: VisualizerOptions): Promise
     }
     return c.json(redactSnapshotEnv(snapshot));
   });
+
+  app.route('/api/notes', noteRoutes(notes, () => watcher.getSnapshot()));
 
   const currentTarget = async (): Promise<DevServerStatus> => {
     if (options.targetUrl !== undefined) {
@@ -179,6 +184,7 @@ export async function startVisualizerServer(options: VisualizerOptions): Promise
         else if (snapshot.generatedAt !== have) sendRaw('snapshot', joinSections(sections));
         sent = sections;
       });
+      const stopNotes = watchNotes(notes.file, () => send('notes', {}));
       const stopError = watcher.onError((error: Error) => {
         send('server-error', { message: error.message });
       });
@@ -193,6 +199,7 @@ export async function startVisualizerServer(options: VisualizerOptions): Promise
         await onceAbort(c.req.raw.signal);
       } finally {
         stopSnapshot();
+        stopNotes();
         stopError();
         stopMcp?.();
         stopLog?.();

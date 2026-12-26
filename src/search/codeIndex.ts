@@ -103,7 +103,7 @@ export class CodeIndex {
       const files = await this.project.listCurrentFiles();
       await this.stamp([...new Set([...files, ...this.configFiles, ...this.project.scannedModules().keys()])]);
       // A file saved during the scan may have been read before the save, so it is read again next time.
-      for (const [file, stamp] of this.stamps) if (parseFloat(stamp) >= started) this.stamps.delete(file);
+      for (const [file, stamp] of this.stamps) if (parseFloat(stamp) >= started) this.stamps.set(file, 'read again');
       this.known = new Set(files);
       this.publish(snapshot);
       return;
@@ -337,7 +337,7 @@ function callsClientHook(mod: ScannedModule): boolean {
 }
 
 /** Name for `export default () => ...`: the file name, or the folder for an index, page or route file. */
-function defaultExportName(file: string): string {
+export function defaultExportName(file: string): string {
   const base = path.basename(file).replace(/\.[^.]+$/, '');
   const name = base === 'index' ? path.basename(path.dirname(file)) : base;
   return name.split(/[^A-Za-z0-9]+/).filter(Boolean).map((part) => part[0]!.toUpperCase() + part.slice(1)).join('') || 'Default';

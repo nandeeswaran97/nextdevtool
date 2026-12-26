@@ -478,6 +478,17 @@ export interface SymbolPlace {
   definition: Definition;
 }
 
+/** The one scanned file at a path, or at the end of a path. */
+export function findFile(index: CodeIndex, name: string): IndexedFile {
+  const wanted = name.replace(/\\/g, '/').replace(/^\.\//, '');
+  const all = [...index.files.values()];
+  const matches = all.filter((file) => file.path === wanted || file.appPath === wanted || file.absolutePath === name);
+  const found = matches.length ? matches : all.filter((file) => file.path.endsWith(`/${wanted}`));
+  if (!found.length) throw new SearchError(`No scanned file is at ${name}.`);
+  if (found.length > 1) throw new SearchError(`More than one file ends in ${name}:\n${found.slice(0, 10).map((file) => `  ${file.path}`).join('\n')}`);
+  return found[0]!;
+}
+
 /** Declarations with exactly this name. Top-level ones win over names declared inside functions. */
 export function findDefinitions(index: CodeIndex, name: string, file?: string): SymbolPlace[] {
   const test = file ? pathFilter(file) : undefined;
