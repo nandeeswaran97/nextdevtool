@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile, execFileSync } from 'node:child_process';
-import { access, mkdir, mkdtemp, readdir, readFile, rm, utimes, writeFile } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, readdir, readFile, realpath, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -23,7 +23,8 @@ const FILES = {
 };
 
 async function project(t) {
-  const root = await mkdtemp(path.join(tmpdir(), 'nextdevtool-notes-'));
+  // The command line resolves links and short Windows names in the same way.
+  const root = await realpath(await mkdtemp(path.join(tmpdir(), 'nextdevtool-notes-')));
   t.after(() => rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
   const write = async (file, content) => {
     await mkdir(path.dirname(path.join(root, file)), { recursive: true });
