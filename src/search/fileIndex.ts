@@ -327,6 +327,36 @@ function findUrl(value: AstNode | undefined, source: string, depth = 0): string 
   }
 }
 
+/** What a function can return, without looking inside the functions in it. */
+function returned(value: AstNode | undefined): AstNode[] {
+  if (!value) return [];
+  switch (value.type) {
+    case 'BlockStatement': return children(value, 'body').flatMap(returned);
+    case 'IfStatement': return [...returned(child(value, 'consequent')), ...returned(child(value, 'alternate'))];
+    case 'SwitchStatement': return children(value, 'cases').flatMap((item) => children(item, 'consequent').flatMap(returned));
+    case 'ReturnStatement': return returned(child(value, 'argument'));
+    default: return /(?:Statement|Declaration)$/.test(value.type) ? [] : [value];
+  }
+}
+
+/** The objects a value can be: either side of a condition, or what `useMemo(() => ({ ... }))` returns. */
+function possibleObjects(value: AstNode | undefined, depth = 0): AstNode[] {
+  const node = unwrap(value);
+  if (!node || depth > 6) return [];
+  const all = (items: readonly (AstNode | undefined)[]) => items.flatMap((item) => possibleObjects(item, depth + 1));
+  if (node.type === 'ObjectExpression') return [node];
+  if (node.type === 'ConditionalExpression') return all([child(node, 'consequent'), child(node, 'alternate')]);
+  if (node.type === 'LogicalExpression') return all([child(node, 'left'), child(node, 'right')]);
+  if (node.type === 'CallExpression' && /^(?:React\.)?useMemo$/.test(dottedName(child(node, 'callee')) ?? '')) {
+    return all(returned(child(functionBehind(children(node, 'arguments')[0]), 'body')));
+  }
+  return [];
+}
+
+function propertyOf(object: AstNode | undefined, name: string): AstNode | undefined {
+  return child(children(object, 'properties').find((item) => identifier(child(item, 'key')) === name), 'value');
+}
+
 /** Target of `dynamic(() => import('./Chart'))` and `lazy(() => import('./x').then((m) => m.Chart))`. */
 function lazyImport(value: AstNode | undefined): { specifier: string; imported: string; start: number } | undefined {
   const call = unwrap(value);
@@ -563,6 +593,36 @@ export function indexFile(source: string, result: ParseResult, facts: SourceFact
     return { text };
   };
 
+  /**
+   * Requests such as `fetch(endpoint.url, { method: endpoint.method })`, where a local `endpoint` holds
+   * one object or one of several. Each URL it can hold is a request of its own.
+   */
+  const readStoredUrl = (site: FactSite, node: AstNode, at: Position) => {
+    const [target, options] = children(node, 'arguments').map(unwrap);
+    const stored = (value: AstNode | undefined) => {
+      const node = unwrap(value);
+      const [holder, key, ...rest] = node?.type === 'MemberExpression' ? dottedName(node)?.split('.') ?? [] : [];
+      return holder && key && !rest.length && child(node, 'object')?.type === 'Identifier' ? { holder, key } : undefined;
+    };
+    const url = stored(target);
+    if (!url) return;
+    const method = stored(propertyOf(options, 'method'));
+    const found = new Map<string, Pick<FactSite, 'url' | 'method'>>();
+    for (const object of possibleObjects(valueOf(url.holder, at.bindings)?.init)) {
+      const text = findUrl(propertyOf(object, url.key), source);
+      if (text === undefined) continue;
+      const verb = method?.holder === url.holder ? stringValue(unwrap(propertyOf(object, method.key)))?.toUpperCase() : undefined;
+      found.set(`${verb} ${text}`, { url: text, ...(verb ? { method: verb } : {}) });
+    }
+    const [first, ...others] = [...found.values()].map((request) => ({
+      ...site, ...request,
+      ...(request.method && !site.method ? { name: `${site.name} ${request.method}` } : {}),
+    }));
+    if (!first) return;
+    Object.assign(site, first);
+    index.facts.push(...others);
+  };
+
   const noteCallSite = (node: AstNode, at: Position) => {
     const callee = child(node, 'callee');
     const name = dottedName(callee);
@@ -720,6 +780,7 @@ export function indexFile(source: string, result: ParseResult, facts: SourceFact
             site.url = url;
             break;
           }
+          if (!site.url) readStoredUrl(site, node, at);
         }
       }
     }

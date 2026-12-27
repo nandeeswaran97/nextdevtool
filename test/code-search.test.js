@@ -583,3 +583,26 @@ test('result paths start where the agent works', () => {
   assert.equal(chooseDisplayRoot(path.join(root, 'apps/web'), root), path.join(root, 'apps/web'));
   assert.equal(chooseDisplayRoot(path.resolve('/elsewhere'), root), root);
 });
+
+test('trace_api follows a URL kept in an object, and names the requests it cannot read', async (t) => {
+  const { call } = await setup(t, {
+    'components/edit-user.tsx': [
+      "'use client';",
+      "import { useMemo } from 'react';",
+      'export function EditUser({ id, target }) {',
+      '  const endpoint = useMemo(() => id',
+      "    ? { method: 'PATCH', url: `/api/users/${id}` }",
+      "    : { method: 'POST', url: '/api/users' }, [id]);",
+      '  const save = () => fetch(endpoint.url, { method: endpoint.method });',
+      '  const remove = () => fetch(endpoint.url, { method: "DELETE" });',
+      '  const other = () => fetch(target.url);',
+      '  return <button onClick={save} />;',
+      '}',
+    ].join('\n'),
+  });
+  const one = await call('trace_api', { url: '/api/users/[id]' });
+  assert.match(one, /edit-user\.tsx:7 {2}request fetch PATCH \/api\/users\/\{id\}/);
+  assert.match(one, /edit-user\.tsx:8 {2}request fetch DELETE \/api\/users\/\{id\}/);
+  assert.match(one, /The URL of 1 browser request could not be read, so a caller may be missing\. Look there too: components\/edit-user\.tsx:9/);
+  assert.match(await call('trace_api', { url: '/api/users' }), /edit-user\.tsx:7 {2}request fetch POST \/api\/users /);
+});

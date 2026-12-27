@@ -655,6 +655,8 @@ export interface VisualizerOptions {
   evaluateConfig?: boolean;
   port: number;
   openBrowser: boolean;
+  /** Serve the tools for coding agents at `/mcp`. */
+  agents?: { version: string };
   host?: string;
   /** Next.js dev server origin. When omitted, the project's running dev server and ports 3000–3010 are probed. */
   targetUrl?: string;

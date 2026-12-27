@@ -438,6 +438,8 @@ export interface ApiTrace {
   callers: { hit: Hit; site: FactSite; missingMethod: boolean }[];
   /** Requests to the same handlers under a path other than the one asked for. */
   elsewhere: number;
+  /** Requests of browser code whose URL the source does not show, so each may be a caller. */
+  unread: { file: IndexedFile; start: number }[];
 }
 
 /** Handlers at an API path, and every request in the app that reaches them. */
@@ -451,10 +453,16 @@ export function traceApi(index: CodeIndex, url: string): ApiTrace {
   const paths = new Set(handlers.map((item) => item.path));
   const fits = handlers.length ? undefined : urlFilter(index, url);
   const callers: ApiTrace['callers'] = [];
+  const unread: ApiTrace['unread'] = [];
   let elsewhere = 0;
   for (const file of index.files.values()) {
     for (const site of file.facts) {
-      if (site.kind !== 'fetch' || !site.url) continue;
+      if (site.kind !== 'fetch') continue;
+      if (!site.url) {
+        // Requests of server code mostly go to other services, and a query hook names what it asks for.
+        if (file.side === 'client' && !site.forwards && !/Quer(?:y|ies)|Mutation/.test(site.name)) unread.push({ file, start: site.start });
+        continue;
+      }
       const reached = handlersFor(index, readRequestPath(site.url, basePath));
       if (fits ? !fits(site.url) : !reached.some((item) => paths.has(item.path))) continue;
       if (!fits && !canReach(pattern, readRequestPath(site.url, basePath)!.segments)) {
@@ -470,7 +478,7 @@ export function traceApi(index: CodeIndex, url: string): ApiTrace {
     }
   }
   callers.sort((a, b) => compareHits(a.hit, b.hit));
-  return { handlers, callers, elsewhere };
+  return { handlers, callers, elsewhere, unread };
 }
 
 export interface SymbolPlace {

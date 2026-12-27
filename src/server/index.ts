@@ -12,8 +12,9 @@ import { SnapshotWatcher } from '../watcher/snapshotWatcher.js';
 import { NoteStore } from '../memory/store.js';
 import { startLiveFeed, type LiveFeed } from './liveFeed.js';
 import { listenOnFreePort } from './listen.js';
-import { assertAllowedTarget, DEFAULT_PROBE_PORTS, resolveDevServerTarget, runningDevPort } from './resolveTarget.js';
+import { assertAllowedTarget, DEFAULT_PROBE_PORTS, isLoopbackTarget, normalizeTargetUrl, resolveDevServerTarget, runningDevPort } from './resolveTarget.js';
 import { readTryPayload } from './tryProxy.js';
+import { agentRoutes } from './mcp.js';
 import { noteRoutes, watchNotes } from './notes.js';
 import { joinSections, patchBetween, sectionsOf, type SnapshotSections } from './snapshotSections.js';
 import { dashboardProtection, readBoundedText } from './security.js';
@@ -87,6 +88,15 @@ export async function startVisualizerServer(options: VisualizerOptions): Promise
   });
 
   app.route('/api/notes', noteRoutes(notes, () => watcher.getSnapshot()));
+
+  // Behind a proxy, the tools would give the source to everyone who can open the dashboard.
+  if (options.agents && options.authenticatedProxyOrigin === undefined) {
+    app.route('/', agentRoutes({
+      projectRoot,
+      version: options.agents.version,
+      ...(options.targetUrl !== undefined && isLoopbackTarget(normalizeTargetUrl(options.targetUrl)) ? { target: options.targetUrl } : {}),
+    }));
+  }
 
   const currentTarget = async (): Promise<DevServerStatus> => {
     if (options.targetUrl !== undefined) {
