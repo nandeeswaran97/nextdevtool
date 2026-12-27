@@ -7,7 +7,7 @@ import { describeRoute } from '../search/routeContext.js';
 import { findDefinitions, findFile, routeFiles, SearchError, traceApi } from '../search/search.js';
 import type { CheckedNote, NoteKind, NoteLink, RouteInfo } from '../types.js';
 import { linkLabel, MAX_NOTE_TEXT, NOTE_KINDS, searchNotes, stateLabel } from '../ui/notes.js';
-import type { McpTool } from './stdio.js';
+import type { McpTool } from './protocol.js';
 
 /** Notes that come with the answer of another tool. */
 const MAX_ABOUT = 5;
@@ -30,7 +30,9 @@ export const NOTE_TOOLS: readonly McpTool[] = [
   {
     name: 'list_notes',
     title: 'Read the project memory',
-    description: 'Read the notes that agents and people saved about this project: decisions, warnings, unfinished work and remarks. Call it without arguments at the start of a task. ' +
+    upfront: true,
+    description: 'Read the notes that agents and people saved about this project: decisions, warnings, unfinished work and remarks. ' +
+      'Call it without arguments at the start of every task, also when you are only asked whether a change is safe. The source does not show what these notes say. ' +
       'A note whose code changed since it was written is marked "check again".',
     inputSchema: {
       type: 'object',

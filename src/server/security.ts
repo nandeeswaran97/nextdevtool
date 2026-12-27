@@ -28,7 +28,7 @@ export function dashboardProtection(
     c.header('X-Frame-Options', 'DENY');
     c.header('Referrer-Policy', 'no-referrer');
 
-    const api = c.req.path.startsWith('/api/');
+    const api = c.req.path.startsWith('/api/') || c.req.path === '/mcp';
 
     const authority = c.req.header('host')?.toLowerCase();
     const port = getPort();

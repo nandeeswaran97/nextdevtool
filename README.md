@@ -2,7 +2,7 @@
 
 [![npm version](https://img.shields.io/npm/v/nextdevtool.svg?style=flat)](https://www.npmjs.com/package/nextdevtool)
 
-A local dashboard for Next.js projects. It reads your source and shows the routes, components, data calls, packages and environment variables in it.
+A local dashboard for Next.js projects. It reads your source and shows the routes, components, data calls, packages and environment variables in it. The same command gives your coding agent smart search over the project.
 
 ## ✨ Features
 
@@ -38,6 +38,8 @@ nextdevtool
 npm install --save-dev nextdevtool
 npx nextdevtool
 ```
+
+The first time you run it in a project, it asks whether to connect the coding agents it finds: Claude Code, Cursor, Codex or VS Code. Pick them by number, or press Enter to skip.
 
 ### Options
 
@@ -94,45 +96,38 @@ The dashboard and JSON commands inspect source by default. For a trusted project
 
 ### Give a coding agent smart search (MCP)
 
-`nextdevtool mcp` runs an MCP server on stdio. It parses the project, so a search tells a definition from a use, an import, a type, screen text or a comment, and returns the file and line instead of whole files. It needs no dev server. When `next dev` runs with Next.js 16 or later, the `dev_server` tool also reads its compile problems, page errors and log through the MCP endpoint built into Next.js.
+`npx nextdevtool` is for you and for your coding agents. While the dashboard runs, agents get search tools that parse the project, so they tell a definition from a use, an import, a type, screen text or a comment, and return the file and line instead of whole files. They need no dev server. When `next dev` runs with Next.js 16 or later, the `dev_server` tool also reads its compile problems, page errors and log through the MCP endpoint built into Next.js.
 
-For Claude Code, run this in the project folder:
+Answer the question at the first start to connect an agent, or ask for it again:
 
 ```bash
-claude mcp add nextdevtool -- npx -y nextdevtool mcp
+npx nextdevtool --connect
 ```
 
-For Cursor, add this to `.cursor/mcp.json` in the project folder:
+This adds one setting to the agent, only for the agents you pick:
+
+| Agent | What changes |
+| --- | --- |
+| Claude Code | Runs `claude mcp add` in the root of the project. The setting is private to you. |
+| Cursor | Adds an entry to `.cursor/mcp.json` |
+| Codex | Adds a table to `.codex/config.toml`. Codex reads it in projects that it trusts. |
+| VS Code | Adds an entry to `.vscode/mcp.json` |
+
+You never start a second server. With that setting, the agent looks for the running dashboard of the project on ports 4747 to 4756 and uses it, so several agents share one index. When the dashboard is closed, on another port, of another version or started in another folder, the agent starts its own copy in the background. The notes are the same either way.
+
+To connect another agent, or to do it by hand, give it the command `npx -y nextdevtool mcp`. In JSON settings that looks like this:
 
 ```json
 {
   "mcpServers": {
-    "nextdevtool": { "type": "stdio", "command": "npx", "args": ["-y", "nextdevtool", "mcp", "${workspaceFolder}"] }
-  }
-}
-```
-
-For Codex, add this to `.codex/config.toml` in a project that Codex trusts:
-
-```toml
-[mcp_servers.nextdevtool]
-command = "npx"
-args = ["-y", "nextdevtool", "mcp"]
-```
-
-For VS Code, add this to `.vscode/mcp.json`:
-
-```json
-{
-  "servers": {
     "nextdevtool": { "type": "stdio", "command": "npx", "args": ["-y", "nextdevtool", "mcp"] }
   }
 }
 ```
 
-Other agents take the same command, `npx -y nextdevtool mcp`, in their MCP settings. A project folder can follow `mcp`; without one, the current folder is used.
+An agent that takes an address can use `http://127.0.0.1:4747/mcp`, which works only while the dashboard runs. A project folder can follow `mcp` in the command; without one, the current folder is used.
 
-In a monorepo with several Next.js apps, start it at the root. The agent gets the list of apps and passes the one it needs as `app`. To fix one app instead, add `--app apps/web`.
+In a monorepo with several Next.js apps, the question connects the agent to the app that the dashboard shows. Without `--app` in the command, the agent gets the list of apps and passes the one it needs as `app`.
 
 | Tool | What it does | Example |
 | --- | --- | --- |
@@ -152,9 +147,9 @@ In a monorepo with several Next.js apps, start it at the root. The agent gets th
 
 `search_code` filters by `kind`, `in` (client or server), `route`, `url`, `inside` and `path`. `inside` takes the name of a function, call or element, so `{ "kind": "fetch", "inside": "useEffect" }` finds requests made in an effect. Shortened names work too: `usr card` finds `UserCard`. For text that comes from a JSON translation file, the result is the `t()` call that shows it.
 
-Requests made through your own API client are linked to their handlers too. A function counts as a client when it puts one of its parameters in a request URL, so `request('/users')`, `api.get('/users')`, an `axios.create()` instance and a hook that returns such a function all work, also across files.
+Requests made through your own API client are linked to their handlers too. A function counts as a client when it puts one of its parameters in a request URL, so `request('/users')`, `api.get('/users')`, an `axios.create()` instance and a hook that returns such a function all work, also across files. `trace_api` also follows a URL that is kept in an object, such as `fetch(endpoint.url)`, and names the browser requests whose URL it could not read.
 
-`check_edit` compares the source with the last git commit, so uncommitted work from before the session counts too. Pass `{ "against": "main" }` for another commit or branch. To see only what the agent changes, set a checkpoint first with `{ "checkpoint": true }`. A checkpoint is kept in memory until the server stops. Every answer says what it was compared with. It reports an env variable when browser code reads it, or when a server component writes `process.env.NAME` straight into an element. A value that first goes through a variable or a helper such as `env.NAME` is not followed, so keep running your type check, tests and build.
+`check_edit` compares the source with the last git commit, so uncommitted work from before the session counts too. Pass `{ "against": "main" }` for another commit or branch. To see only what the agent changes, set a checkpoint first with `{ "checkpoint": true }`. A checkpoint is kept in memory until the server stops, apart for each agent session. Every answer says what it was compared with. It reports an env variable when browser code reads it, or when a server component writes `process.env.NAME` straight into an element. A value that first goes through a variable or a helper such as `env.NAME` is not followed, so keep running your type check, tests and build.
 
 For the current git changes, `change_impact` compares each function, component, type and variable with the last commit and follows only those that differ. Changes to comments around them are left out. Removed code, stylesheets and other files that are not source are named in the answer but not followed.
 
@@ -162,11 +157,11 @@ For the current git changes, `change_impact` compares each function, component, 
 
 Long lists can be paged with `limit` and `offset`; `change_impact` also takes `list`, such as `{ "name": "Button", "list": "pages", "offset": 25 }`. An answer stops at 30,000 characters. Values that look like credentials written in the source, such as `process.env.KEY ?? "sk-..."`, are shown as `[masked]`. This catches common formats, not every secret.
 
-The server never changes your source. The only thing it writes in your project is the memory described below. `check_edit` writes the committed source to a temporary folder, scans it and deletes it. The server covers the app and the workspace packages the app imports, and picks up saved files on the next call. It does not run your code or read `.env` files.
+The tools never change your source. The only thing they write in your project is the memory described below. `check_edit` writes the committed source to a temporary folder, scans it and deletes it. The server covers the app and the workspace packages the app imports, and picks up saved files on the next call. It does not run your code or read `.env` files.
 
 ### Agent memory
 
-Agents forget what they learned when a session ends. With the note tools above they save decisions, warnings, unfinished work and remarks, and every agent that uses the MCP server on the project reads the same notes.
+Agents forget what they learned when a session ends. With the note tools above they save decisions, warnings, unfinished work and remarks, and every agent that uses nextdevtool on the project can read the same notes. Agents are told to read them first, but an agent can skip that, so ask it to check the project notes when it matters.
 
 - **Notes come back with the code.** A note linked to a route, name or file is added to the answer when an agent looks up that code with `route_context`, `read_symbol`, `find_references`, `trace_api` or `change_impact`.
 - **Old notes are marked.** When the linked code changes or is gone, the note says "check again" until someone confirms or edits it. Comments and formatting do not count. A note on a route follows the page or handler file itself, not everything it imports.

@@ -1,6 +1,6 @@
 import path from 'node:path';
 
-const IGNORED_DIRECTORIES = new Set(['node_modules', '.next', 'dist', 'out', 'coverage', '.git']);
+const IGNORED_DIRECTORIES = new Set(['node_modules', '.next', 'dist', 'out', 'coverage', '.git', '.nextdevtool']);
 
 /**
  * A custom `distDir`, relative to the project with forward slashes. Undefined

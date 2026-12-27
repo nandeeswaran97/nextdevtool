@@ -3,6 +3,7 @@
 import path from 'node:path';
 import { Command } from 'commander';
 import nextEnv from '@next/env';
+import { offerConnection } from './connect.js';
 import { pathExists, readJson } from './files.js';
 import { discoverWorkspace, selectWorkspaceApp } from './analyzer/workspace.js';
 import { diffSnapshots } from './analyzer/snapshotDiff.js';
@@ -10,7 +11,8 @@ import { generateSnapshot } from './analyzer/projectIndex.js';
 import { normalizePath } from './analyzer/importResolver.js';
 import { hasInstalledNext } from './analyzer/projectScanner.js';
 import { CodeTools, chooseDisplayRoot, INSTRUCTIONS, TOOLS } from './mcp/codeTools.js';
-import { serveMcp } from './mcp/stdio.js';
+import { SharedTools } from './mcp/dashboardLink.js';
+import { serveStdio } from './mcp/stdio.js';
 import { redactSnapshotEnv } from './ui/env.js';
 import { startVisualizerServer } from './server/index.js';
 import { keepHeapSmall } from './search/memory.js';
@@ -24,6 +26,7 @@ interface CliOptions {
   host?: string;
   authenticatedProxyOrigin?: string;
   open?: boolean;
+  connect?: boolean;
   target?: string;
   allowRemoteTarget?: boolean;
   app?: string;
@@ -92,25 +95,26 @@ async function runMcp(directory: string, app: string | undefined, target: string
   console.log = console.error;
   keepHeapSmall();
   const requested = normalizePath(directory);
-  const tools = new CodeTools({
+  const displayRoot = chooseDisplayRoot(normalizePath(process.cwd()), requested);
+  const own = new CodeTools({
     directory: requested,
-    displayRoot: chooseDisplayRoot(normalizePath(process.cwd()), requested),
+    displayRoot,
     ...(app !== undefined ? { app } : {}),
     ...(target !== undefined ? { target } : {}),
   });
+  // A dashboard may read another dev server than the one named here.
+  const tools = target === undefined ? new SharedTools(own, { version, displayRoot }, DEFAULT_PORT) : own;
   process.stdout.on('error', () => process.exit());
   // Scan ahead of the first question. A folder that cannot be scanned is reported
   // by each tool call too, because agents often hide what a server prints.
   tools.warmUp().catch(reportError);
-  await serveMcp({
+  await serveStdio({
     name: 'nextdevtool',
     version,
     instructions: INSTRUCTIONS,
     tools: TOOLS,
-    callTool: (name, args, client) => tools.call(name, args, client),
-    input: process.stdin,
-    output: process.stdout,
-  });
+    callTool: (name, args, { client }) => tools.call(name, args, client),
+  }, process.stdin, process.stdout);
   // Every call is answered, so a first scan that is still running has no reader. The callback waits for the last answer.
   process.stdout.write('', () => process.exit());
 }
@@ -121,14 +125,14 @@ async function main() {
 
   program
     .name('nextdevtool')
-    .description('Visualize your Next.js routes and components like Nuxt DevTools')
+    .description('A local dashboard for your Next.js project, and smart search over it for coding agents')
     .version(version)
     // Options after `mcp` belong to it, although the dashboard has some with the same name.
     .enablePositionalOptions();
 
   program
     .command('mcp')
-    .description('Give a coding agent smart search over the project, as an MCP server on stdio')
+    .description('Started by coding agents, not by you: answers them over stdio, through the running dashboard when there is one')
     .argument('[projectRoot]', 'Path to the Next.js project', process.cwd())
     .option('--app <name-or-path>', 'Select a Next.js app by package name or workspace-relative path')
     .option('--target <url>', 'Address of the Next.js dev server on this computer, for the dev_server tool')
@@ -141,6 +145,7 @@ async function main() {
     .option('-H, --host <host>', 'Host to bind the server to', '127.0.0.1')
     .option('--authenticated-proxy-origin <url>', 'HTTPS origin of an authenticated reverse proxy in front of the dashboard')
     .option('-o, --open', 'Open the visualizer in your default browser', false)
+    .option('--connect', 'Ask again which coding agents to connect to this project')
     .option('-t, --target <url>', 'Next.js dev server URL. When omitted, the project\'s running dev server and ports 3000-3010 are tried')
     .option('--allow-remote-target', 'Accept a --target on another machine. The API explorer sends requests to it')
     .option('--list-apps', 'List Next.js apps in the workspace')
@@ -204,6 +209,7 @@ async function main() {
         host,
         ...(options.authenticatedProxyOrigin ? { authenticatedProxyOrigin: options.authenticatedProxyOrigin } : {}),
         openBrowser: Boolean(options.open),
+        agents: { version },
       };
       if (options.target !== undefined) {
         serverOptions.targetUrl = options.target;
@@ -238,11 +244,26 @@ async function main() {
         console.log(`\n🚀 Next.js Dev Tool running at ${url}`);
         console.log(`   Watching project: ${projectRoot}`);
         console.log(describeTarget(server));
+        if (!options.authenticatedProxyOrigin) console.log(`   Coding agents (MCP): ${url}/mcp`);
         console.log('');
       } catch (error) {
         reportError(error);
         await cleanup();
         process.exitCode = 1;
+        return;
+      }
+
+      const interactive = process.stdin.isTTY && process.stdout.isTTY && !process.env.CI;
+      if (interactive && !options.authenticatedProxyOrigin) {
+        await offerConnection({
+          folder: workspace.root,
+          ...(workspace.apps.length > 1 ? { app: selected.relativePath } : {}),
+          input: process.stdin,
+          output: process.stdout,
+          again: options.connect === true,
+        }).catch(reportError);
+      } else if (options.connect) {
+        console.error('--connect asks a question, so run it in a terminal. The README shows how to connect an agent by hand.');
       }
     });
 
