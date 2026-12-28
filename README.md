@@ -161,7 +161,7 @@ The tools never change your source. The only thing they write in your project is
 
 ### Agent memory
 
-Agents forget what they learned when a session ends. With the note tools above they save decisions, warnings, unfinished work and remarks, and every agent that uses nextdevtool on the project can read the same notes. Agents are told to read them first, but an agent can skip that, so ask it to check the project notes when it matters.
+Agents forget what they learned when a session ends. With the note tools above they save decisions, warnings, unfinished work and remarks, and every agent that uses nextdevtool on the project can read the same notes. Once there is a note, agents that connect are told to read the notes first, but an agent can skip that, so ask it to check the project notes when it matters.
 
 - **Notes come back with the code.** A note linked to a route, name or file is added to the answer when an agent looks up that code with `route_context`, `read_symbol`, `find_references`, `trace_api` or `change_impact`.
 - **Old notes are marked.** When the linked code changes or is gone, the note says "check again" until someone confirms or edits it. Comments and formatting do not count. A note on a route follows the page or handler file itself, not everything it imports.

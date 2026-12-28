@@ -26,12 +26,16 @@ const about = {
   file: { type: 'string', description: 'File that declares the name. Without a name, the note is about the whole file.' },
 };
 
+const LIST_PURPOSE = 'Read the notes that agents and people saved about this project: decisions, warnings, unfinished work and remarks. ';
+/** Describes `list_notes` to an agent that connects before the first note is saved. */
+export const LIST_EMPTY_NOTES = `${LIST_PURPOSE}There were none when you connected, so call it only when you need notes that were saved since.`;
+
 export const NOTE_TOOLS: readonly McpTool[] = [
   {
     name: 'list_notes',
     title: 'Read the project memory',
     upfront: true,
-    description: 'Read the notes that agents and people saved about this project: decisions, warnings, unfinished work and remarks. ' +
+    description: LIST_PURPOSE +
       'Call it without arguments at the start of every task, also when you are only asked whether a change is safe. The source does not show what these notes say. ' +
       'A note whose code changed since it was written is marked "check again".',
     inputSchema: {

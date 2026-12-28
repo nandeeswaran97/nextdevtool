@@ -741,7 +741,9 @@ export function indexFile(source: string, result: ParseResult, facts: SourceFact
     if (!node) return;
     if (node.type === 'JSXMemberExpression') {
       const object = child(node, 'object');
-      walkElementName(object, at);
+      // Before a dot, a lowercase name is a variable and not an HTML element, as in `<parts.Header />`.
+      if (object && object.type !== 'JSXMemberExpression' && identifier(object) && identifier(object) !== 'this') reference(object, at, 'element');
+      else walkElementName(object, at);
       const property = child(node, 'property');
       if (property) {
         const owner = identifier(object);

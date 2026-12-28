@@ -54,6 +54,11 @@ export class NoteStore {
     return notes.sort((a, b) => Number(b.pinned) - Number(a.pinned) || (a.updatedAt < b.updatedAt ? 1 : a.updatedAt > b.updatedAt ? -1 : 0));
   }
 
+  /** Quicker than `list`, because it does not look at the code that notes are about. */
+  async hasNotes(): Promise<boolean> {
+    return (await this.load()).length > 0;
+  }
+
   /** Returns the note that already says the same about the same code, when there is one. */
   async add(input: { text: string; kind: NoteKind; links: NoteLink[]; author: string }): Promise<{ note: CheckedNote; existed: boolean }> {
     const text = readText(input.text);

@@ -10,7 +10,7 @@ import { diffSnapshots } from './analyzer/snapshotDiff.js';
 import { generateSnapshot } from './analyzer/projectIndex.js';
 import { normalizePath } from './analyzer/importResolver.js';
 import { hasInstalledNext } from './analyzer/projectScanner.js';
-import { CodeTools, chooseDisplayRoot, INSTRUCTIONS, TOOLS } from './mcp/codeTools.js';
+import { CodeTools, chooseDisplayRoot, TOOLS } from './mcp/codeTools.js';
 import { SharedTools } from './mcp/dashboardLink.js';
 import { serveStdio } from './mcp/stdio.js';
 import { redactSnapshotEnv } from './ui/env.js';
@@ -111,8 +111,8 @@ async function runMcp(directory: string, app: string | undefined, target: string
   await serveStdio({
     name: 'nextdevtool',
     version,
-    instructions: INSTRUCTIONS,
     tools: TOOLS,
+    introduce: () => own.introduce(),
     callTool: (name, args, { client }) => tools.call(name, args, client),
   }, process.stdin, process.stdout);
   // Every call is answered, so a first scan that is still running has no reader. The callback waits for the last answer.

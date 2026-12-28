@@ -56,7 +56,8 @@ export class ImportResolver {
     if (!first || first.startsWith('.') || first.includes(':')) return null;
     const name = first.startsWith('@') ? `${first}/${second ?? ''}` : first;
     const pkg = this.packagesByName.get(name);
-    if (!pkg || pkg.isNextApp || pkg.relativePath === '.') return null;
+    // An app can import its own files by its package name. Other apps are not part of it.
+    if (!pkg || (pkg.directory !== this.projectRoot && (pkg.isNextApp || pkg.relativePath === '.'))) return null;
 
     // A workspace checkout may not have node_modules symlinks yet. Resolve
     // from the package itself so the resolver still honors its exports map.

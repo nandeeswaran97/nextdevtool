@@ -70,6 +70,30 @@ test('an agent adds, reads, edits and deletes notes', async (t) => {
   assert.equal((await saved()).length, 1);
 });
 
+test('agents are told to read the notes when any app they may ask about has some', async (t) => {
+  const { root, write } = await project(t);
+  await write('package.json', JSON.stringify({ name: 'mono', workspaces: ['apps/*'] }));
+  for (const name of ['web', 'admin']) {
+    await write(`apps/${name}/package.json`, JSON.stringify({ name, dependencies: { next: '16.0.1' } }));
+    await write(`apps/${name}/app/page.tsx`, 'export default function Home() { return <p>Hi</p>; }\n');
+  }
+  const told = async (options) => {
+    const { instructions, tools } = await new CodeTools({ directory: root, displayRoot: root, ...options }).introduce();
+    const upfront = tools.find((tool) => tool.name === 'list_notes').upfront === true;
+    assert.equal(/change it, call list_notes/.test(instructions), upfront);
+    return upfront;
+  };
+  assert.equal(await told(), false);
+  const file = 'apps/admin/.nextdevtool/memory.json';
+  await new CodeTools({ directory: root, displayRoot: root }).call('add_note', { text: 'Ask before a release.', app: 'admin' });
+  assert.equal(await told(), true);
+  assert.equal(await told({ app: 'admin' }), true);
+  assert.equal(await told({ app: 'web' }), false);
+  // The agent has to hear that the notes cannot be read.
+  await write(file, 'not json');
+  assert.equal(await told({ app: 'admin' }), true);
+});
+
 test('notes come back with the code they are about', async (t) => {
   const { call } = await project(t);
   await call('add_note', { text: 'Stripe needs this order.', name: 'placeOrder' });
