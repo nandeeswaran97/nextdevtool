@@ -60,6 +60,24 @@ test('shared libraries that only list next as a dev or peer dependency are not a
   assert.equal(button.renderKind, 'client');
 });
 
+test('an app can import its own files by its package name before anything is installed', async (t) => {
+  const root = await fixture(t, 'nextdevtool-own-name-', {
+    'package.json': { name: 'mono', workspaces: ['apps/*'] },
+    'apps/web/package.json': { name: '@mono/web', dependencies: { next: '16' } },
+    'apps/web/app/page.tsx': 'import { Hero } from "@mono/web/components/hero"; import { Side } from "@mono/docs/components/side"; export default function Home() { return <><Hero /><Side /></>; }',
+    'apps/web/components/hero.tsx': 'export function Hero() { return <h1 />; }',
+    'apps/docs/package.json': { name: '@mono/docs', dependencies: { next: '16' } },
+    'apps/docs/app/page.tsx': 'export default function Docs() { return null; }',
+    'apps/docs/components/side.tsx': 'export function Side() { return <p />; }',
+  });
+  const workspace = await discoverWorkspace(root);
+  const snapshot = await new ProjectIndex(path.join(root, 'apps/web'), { workspace }).coldScan();
+  const hero = snapshot.componentGraph.nodes.find((node) => node.file === 'components/hero.tsx');
+  assert.deepEqual(hero.renderedBy.map((render) => render.path), ['/']);
+  // Another app is not part of this one.
+  assert.equal(snapshot.components.some((component) => component.exportedName === 'Side'), false);
+});
+
 test('components outside components/ folders are found, helpers and hooks are not listed', async (t) => {
   const root = await fixture(t, 'nextdevtool-components-', {
     'package.json': { name: 'app', dependencies: { next: '16' } },

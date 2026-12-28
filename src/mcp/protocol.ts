@@ -4,7 +4,8 @@ const MODERN_VERSIONS = ['2026-07-28'];
 const LEGACY_VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
 export const VERSION_KEY = 'io.modelcontextprotocol/protocolVersion';
 const CLIENT_KEY = 'io.modelcontextprotocol/clientInfo';
-const LIST_TTL_MS = 3_600_000;
+/** Short, because the first note that is saved changes what agents are told. */
+const LIST_TTL_MS = 60_000;
 
 export interface McpTool {
   name: string;
@@ -24,11 +25,17 @@ export interface McpConnection {
   client?: string;
 }
 
+export interface Introduction {
+  instructions: string;
+  tools: readonly McpTool[];
+}
+
 export interface McpServerOptions {
   name: string;
   version: string;
-  instructions: string;
   tools: readonly McpTool[];
+  /** What an agent is told when it connects, and the tools as it sees them. Read each time, because it depends on the project. */
+  introduce: () => Promise<Introduction>;
   /** Returns the text for the agent. A thrown error is reported as a failed tool call. */
   callTool: (name: string, args: Record<string, unknown>, connection: McpConnection) => Promise<string>;
 }
@@ -62,16 +69,16 @@ export function createResponder(options: McpServerOptions): (id: string | number
           protocolVersion: typeof asked === 'string' && LEGACY_VERSIONS.includes(asked) ? asked : LEGACY_VERSIONS[0]!,
           capabilities,
           serverInfo,
-          instructions: options.instructions,
+          instructions: (await options.introduce()).instructions,
         };
       }
       case 'ping':
         return {};
       case 'server/discover':
-        return { supportedVersions: MODERN_VERSIONS, capabilities, instructions: options.instructions, ttlMs: LIST_TTL_MS, cacheScope: 'public' };
+        return { supportedVersions: MODERN_VERSIONS, capabilities, instructions: (await options.introduce()).instructions, ttlMs: LIST_TTL_MS, cacheScope: 'public' };
       case 'tools/list':
         return {
-          tools: tools.map(({ writes, upfront, ...tool }) => ({
+          tools: (await options.introduce()).tools.map(({ writes, upfront, ...tool }) => ({
             ...tool,
             ...(upfront ? { _meta: { 'anthropic/alwaysLoad': true } } : {}),
             annotations: { readOnlyHint: !writes, ...(writes ? { destructiveHint: writes === 'changes' } : {}), openWorldHint: false },

@@ -56,13 +56,17 @@ test('the dashboard answers agents at /mcp', async (t) => {
   const { origin } = await dashboard(t, await project(t));
   const opened = await post(origin, 'initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'one', version: '1' } });
   assert.equal(opened.body.result.serverInfo.name, 'nextdevtool');
-  assert.match(opened.body.result.instructions, /^This project has a memory[^]*call list_notes/);
+  // Nobody is sent to an empty memory.
+  assert.match(opened.body.result.instructions, /^This project has a memory[^.]*\. It is empty now, so do not call list_notes/);
   const session = opened.headers.get('mcp-session-id');
   assert.ok(session);
   assert.equal((await post(origin, '', {}, {}, JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }))).status, 202);
 
-  const { tools } = (await post(origin, 'tools/list')).body.result;
-  assert.deepEqual(tools.filter((tool) => tool._meta?.['anthropic/alwaysLoad']).map((tool) => tool.name), ['change_impact', 'list_notes']);
+  const listTools = async () => (await post(origin, 'tools/list')).body.result.tools;
+  const upfront = (list) => list.filter((tool) => tool._meta?.['anthropic/alwaysLoad']).map((tool) => tool.name);
+  const tools = await listTools();
+  assert.deepEqual(upfront(tools), ['change_impact']);
+  assert.match(tools.find((tool) => tool.name === 'list_notes').description, /There were none when you connected/);
   assert.ok(tools.every((tool) => !('upfront' in tool)));
   assert.match(textOf(await post(origin, 'tools/call', { name: 'search_code', arguments: { query: 'welcome' } })), /app\/page\.tsx:1 {2}text/);
 
@@ -70,6 +74,13 @@ test('the dashboard answers agents at /mcp', async (t) => {
   await post(origin, 'tools/call', { name: 'add_note', arguments: { text: 'Keep it short.', name: 'Home' } }, { 'mcp-session-id': session });
   const { notes } = await (await fetch(`${origin}/api/notes`)).json();
   assert.deepEqual(notes.map(({ text, author }) => [text, author]), [['Keep it short.', 'one']]);
+
+  // From the first note on, agents that connect are told to read it.
+  const later = await post(origin, 'initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'two', version: '1' } });
+  assert.match(later.body.result.instructions, /^This project has a memory[^]*change it, call list_notes/);
+  const toolsLater = await listTools();
+  assert.deepEqual(upfront(toolsLater), ['change_impact', 'list_notes']);
+  assert.match(toolsLater.find((tool) => tool.name === 'list_notes').description, /at the start of every task/);
 
   assert.equal((await fetch(`${origin}/mcp`)).status, 405);
   assert.equal((await post(origin, '', {}, {}, 'not json')).body.error.code, -32700);

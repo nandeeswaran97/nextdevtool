@@ -536,6 +536,30 @@ test('list_routes maps every page and API route', async (t) => {
   assert.equal(await call('list_routes', { under: '/nowhere' }), 'No route is at or below /nowhere.');
 });
 
+test('components kept in an object lead to the pages that render them', async (t) => {
+  const { call } = await setup(t, {
+    'components/switch.tsx': 'export function Switch() { return <i />; }',
+    'components/parts.tsx': [
+      "import { Switch } from './switch';",
+      'export const parts = { Settings() { return <Switch />; }, inner: { Row: () => <b /> } };',
+      'export const unused = { Settings() { return <Switch />; } };',
+    ].join('\n'),
+    'components/tab.tsx': "import { parts } from './parts';\nexport const Tab = () => <parts.Settings />;\nexport const Deep = () => <parts.inner.Row />;",
+    'components/local.tsx': "import { Switch } from './switch';\nconst own = { Settings() { return <Switch />; } };\nexport const Local = () => <own.Settings />;\nexport const Shadow = ({ own }) => <own.Settings />;",
+    'app/tab/page.tsx': "import { Tab } from '@/components/tab';\nexport default function TabPage() { return <Tab />; }",
+    'app/deep/page.tsx': "import { Deep } from '@/components/tab';\nexport default function DeepPage() { return <Deep />; }",
+    'app/local/page.tsx': "import { Local } from '@/components/local';\nexport default function LocalPage() { return <Local />; }",
+    'app/shadow/page.tsx': "import { Shadow } from '@/components/local';\nexport default function ShadowPage() { return <Shadow />; }",
+  });
+  const result = await call('change_impact', { name: 'Switch', list: 'pages' });
+  assert.match(result, / \/tab /);
+  assert.match(result, / \/deep /);
+  assert.match(result, / \/local /);
+  // A parameter with the same name hides the object.
+  assert.doesNotMatch(result, /\/shadow/);
+  assert.match(await call('find_references', { name: 'parts' }), /components\/tab\.tsx:2 {2}<parts>[^]*components\/tab\.tsx:3 {2}<parts>/);
+});
+
 test('change_impact without a name covers what changed', async (t) => {
   const { root, call } = await setup(t, {
     'lib/price.ts': "import { round } from './round';\n// Prices\nexport function price() { return round(1); }\nexport function other() { return 2; }\nexport function old() { return 3; }",
