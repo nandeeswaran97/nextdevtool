@@ -4,13 +4,10 @@ import type { Hono } from 'hono';
 
 const PORT_SCAN_LIMIT = 100;
 
-function isAddrInUse(error: unknown): boolean {
-  return (
-    typeof error === 'object' &&
-    error !== null &&
-    'code' in error &&
-    (error as { code?: unknown }).code === 'EADDRINUSE'
-  );
+/** Windows keeps whole ranges of ports for itself, and refuses those as if a permission were missing. Below 1024, one usually is. */
+function isTaken(error: unknown, port: number): boolean {
+  const code = (error as { code?: unknown } | null)?.code;
+  return code === 'EADDRINUSE' || (code === 'EACCES' && port >= 1024);
 }
 
 export async function listenOnFreePort(
@@ -42,12 +39,8 @@ export async function listenOnFreePort(
       });
       return { server, port };
     } catch (error) {
-      if (!isAddrInUse(error) || port >= lastPort) {
-        if (isAddrInUse(error)) {
-          throw new Error(`No free port found from ${startingPort} through ${lastPort}`);
-        }
-        throw error;
-      }
+      if (!isTaken(error, port)) throw error;
+      if (port >= lastPort) throw new Error(`No free port found from ${startingPort} through ${lastPort}`);
       port += 1;
     }
   }
