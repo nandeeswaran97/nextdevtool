@@ -1,13 +1,14 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { findClientModules } from '../analyzer/clientModules.js';
+import type { ParseResult } from 'oxc-parser';
+import { findClientModules, TEST_FILE } from '../analyzer/clientModules.js';
 import { ProjectIndex, type ProjectChange } from '../analyzer/projectIndex.js';
 import { isServerEntry } from '../analyzer/projectScanner.js';
-import type { ScannedModule } from '../analyzer/sourceFacts.js';
+import { parseSource, type ScannedModule, type SourceFacts } from '../analyzer/sourceFacts.js';
 import type { Workspace } from '../analyzer/workspace.js';
 import type { ProjectSnapshot, RouteInfo } from '../types.js';
 import { findClientRequests } from './apiClients.js';
-import { indexFile, UNNAMED_DEFAULT, type Definition, type FactSite, type FileIndex, type Token } from './fileIndex.js';
+import { indexFile, UNNAMED_DEFAULT, type Definition, type FactSite, type FileIndex, type ModuleExport, type Token } from './fileIndex.js';
 
 export interface IndexedFile extends FileIndex {
   absolutePath: string;
@@ -31,8 +32,11 @@ export interface Reference {
   token: Token;
 }
 
+/** Where tRPC routers are written by convention: `_app.ts`, `root.ts`, `users.router.ts` or an index in their folder. */
+const ROUTER_FILE = /\/(?:_?app|root|[\w.-]*router|(?:routers?|trpc)\/index)\.[cm]?tsx?$/i;
+
 /**
- * Every name, string and comment in one Next.js app, kept in memory.
+ * Every name and string in one Next.js app, kept in memory.
  * `refresh` re-reads only the files that changed on disk.
  */
 export class CodeIndex {
@@ -45,6 +49,11 @@ export class CodeIndex {
   private targets = new Map<string, string | undefined>();
   private routeMap: Map<string, RouteInfo[]> | undefined;
   private known = new Set<string>();
+  /**
+   * Files of the shared packages that the app never imports, which the scan leaves out, with the state they were read in.
+   * Tests use the app's code, and a tRPC root router is often imported only as a type.
+   */
+  private readonly extras = new Map<string, string>();
   private pending: Promise<void> = Promise.resolve();
   /** An update that has not started yet, which sees every change made before now. */
   private waiting: Promise<void> | undefined;
@@ -58,18 +67,7 @@ export class CodeIndex {
     this.project = new ProjectIndex(projectRoot, {
       workspace,
       evaluateConfig: false,
-      onParse: (file, source, result, facts) => {
-        try {
-          const parsed = indexFile(source, result, facts, defaultExportName(file));
-          const error = result.errors[0];
-          if (error) parsed.syntaxError = { message: error.message, start: error.labels[0]?.start ?? 0 };
-          this.parsed.set(file, parsed);
-        } catch (error) {
-          // One file the search cannot read must not hide the rest of the project.
-          this.parsed.delete(file);
-          console.error(`nextdevtool: could not index ${file} for search: ${error instanceof Error ? error.message : error}`);
-        }
-      },
+      onParse: (file, source, result, facts) => this.read(file, source, result, facts),
     });
     const names = ['package.json', 'tsconfig.json', 'jsconfig.json', 'next.config.js', 'next.config.mjs', 'next.config.cjs', 'next.config.ts'];
     this.configFiles = names.map((name) => path.join(projectRoot, name));
@@ -105,6 +103,7 @@ export class CodeIndex {
       // A file saved during the scan may have been read before the save, so it is read again next time.
       for (const [file, stamp] of this.stamps) if (parseFloat(stamp) >= started) this.stamps.set(file, 'read again');
       this.known = new Set(files);
+      await this.readExtras(files);
       this.publish(snapshot);
       return;
     }
@@ -117,7 +116,48 @@ export class CodeIndex {
       if (scanned.has(file) || this.configFiles.includes(file)) changes.push({ kind: exists ? 'change' : 'unlink', filePath: file });
     }
     this.known = listed;
-    if (changes.length) this.publish(await this.project.applyChanges(changes));
+    const snapshot = changes.length ? await this.project.applyChanges(changes) : undefined;
+    const extrasChanged = await this.readExtras([...listed]);
+    // A copy, because what is derived from a snapshot is kept for as long as the snapshot is the same.
+    if (snapshot ?? extrasChanged) this.publish(snapshot ?? { ...this.current });
+  }
+
+  /** Read those that are new or changed. Returns whether there were any. */
+  private async readExtras(listed: readonly string[]): Promise<boolean> {
+    const scanned = this.project.scannedModules();
+    const wanted = new Set(listed.filter((file) => !scanned.has(file) && (TEST_FILE.test(file) || ROUTER_FILE.test(file))));
+    let changed = false;
+    for (const file of this.extras.keys()) {
+      if (wanted.has(file)) continue;
+      this.extras.delete(file);
+      changed = true;
+    }
+    const stale = [...wanted].filter((file) => this.extras.get(file) !== this.stamps.get(file));
+    for (let offset = 0; offset < stale.length; offset += 32) {
+      const batch = stale.slice(offset, offset + 32);
+      const sources = await Promise.all(batch.map((file) => fs.readFile(file, 'utf8').catch(() => null)));
+      for (const [at, file] of batch.entries()) {
+        const source = sources[at];
+        this.extras.set(file, this.stamps.get(file) ?? '');
+        if (typeof source === 'string') parseSource(file, source, (result, facts) => this.read(file, source, result, facts));
+        else this.parsed.delete(file);
+        changed = true;
+      }
+    }
+    return changed;
+  }
+
+  private read(file: string, source: string, result: ParseResult, facts: SourceFacts): void {
+    try {
+      const parsed = indexFile(source, result, facts, defaultExportName(file));
+      const error = result.errors[0];
+      if (error) parsed.syntaxError = { message: error.message, start: error.labels[0]?.start ?? 0 };
+      this.parsed.set(file, parsed);
+    } catch (error) {
+      // One file that cannot be read must not hide the rest of the project.
+      this.parsed.delete(file);
+      console.error(`nextdevtool: could not index ${file}: ${error instanceof Error ? error.message : error}`);
+    }
   }
 
   /** Record size and time of each file. Returns those that differ from last time, with whether they still exist. */
@@ -137,20 +177,24 @@ export class CodeIndex {
   private publish(snapshot: ProjectSnapshot): void {
     this.current = snapshot;
     const modules = this.project.scannedModules();
-    for (const file of this.parsed.keys()) if (!modules.has(file)) this.parsed.delete(file);
+    for (const file of this.parsed.keys()) if (!modules.has(file) && !this.extras.has(file)) this.parsed.delete(file);
     const client = findClientModules([...modules.values()], isServerEntry);
     this.filesByPath = new Map();
-    for (const [absolutePath, mod] of modules) {
+    const add = (absolutePath: string, relativePath: string, side: IndexedFile['side']) => {
       const parsed = this.parsed.get(absolutePath);
-      if (!parsed) continue;
+      if (!parsed) return;
       this.filesByPath.set(absolutePath, Object.assign(parsed, {
         absolutePath,
         ownFacts: (parsed as Partial<IndexedFile>).ownFacts ?? parsed.facts,
-        path: toDisplayPath(this.displayRoot, path.resolve(this.shownFrom, mod.relativePath)),
-        appPath: mod.relativePath,
-        side: client.has(absolutePath) || isPagesClient(mod) || callsClientHook(mod) ? 'client' as const : 'server' as const,
+        path: toDisplayPath(this.displayRoot, path.resolve(this.shownFrom, relativePath)),
+        appPath: relativePath,
+        side,
       }));
+    };
+    for (const [absolutePath, mod] of modules) {
+      add(absolutePath, mod.relativePath, client.has(absolutePath) || isPagesClient(mod) || callsClientHook(mod) ? 'client' : 'server');
     }
+    for (const file of this.extras.keys()) add(file, toDisplayPath(this.projectRoot, file), 'server');
     this.origins = new Map();
     this.targets = new Map();
     this.routeMap = undefined;
@@ -164,10 +208,15 @@ export class CodeIndex {
       [...this.filesByPath.values()].find((file) => file.appPath === appPath);
   }
 
+  /** Path shown to the reader for a path inside the app, also of a file that is gone. */
+  shownPath(appPath: string): string {
+    return toDisplayPath(this.displayRoot, path.resolve(this.shownFrom, appPath));
+  }
+
   /** Scanned file behind an import, or undefined for a package. */
   target(fromFile: string, specifier: string): string | undefined {
     const key = `${fromFile}\0${specifier}`;
-    if (!this.targets.has(key)) this.targets.set(key, this.project.resolveScanned(fromFile, specifier));
+    if (!this.targets.has(key)) this.targets.set(key, this.project.resolveScanned(fromFile, specifier, this.extras));
     return this.targets.get(key);
   }
 
@@ -202,6 +251,47 @@ export class CodeIndex {
       if (found) return found;
     }
     return undefined;
+  }
+
+  /** Where the exports that `import()` or `require()` loads are declared. */
+  originsOfLoad(file: string, { specifier, imported }: ModuleExport): Origin[] {
+    const target = this.target(file, specifier);
+    if (!target) return [];
+    if (imported === '*') return this.exportsOf(target);
+    const origin = this.originOfExport(target, imported);
+    return origin ? [origin] : [];
+  }
+
+  /** Where everything that a file exports is declared. */
+  exportsOf(file: string, seen = new Set<string>()): Origin[] {
+    const index = this.filesByPath.get(file);
+    if (!index || seen.has(file)) return [];
+    seen.add(file);
+    const names = [...index.exports.keys(), ...index.reExports.flatMap((item) => item.exported ?? [])];
+    return [
+      ...names.flatMap((name) => this.originOfExport(file, name) ?? []),
+      ...index.reExports.flatMap((item) => {
+        const target = item.exported === undefined ? this.target(file, item.specifier) : undefined;
+        return target ? this.exportsOf(target, seen) : [];
+      }),
+    ];
+  }
+
+  /** The declarations that a use refers to. A namespace that is passed on as a value can stand for all of its exports. */
+  originsOf(file: IndexedFile, token: Token): Origin[] {
+    if (token.loads) return this.originsOfLoad(file.absolutePath, token.loads);
+    let origin: Origin | undefined;
+    if (token.binding === 'module') {
+      origin = this.originOfLocal(file.absolutePath, token.name);
+      if (origin?.local === '*') {
+        const next = file.source.slice(token.start + token.name.length, token.start + token.name.length + 40).trimStart();
+        return token.role === 'type' || /^\??\.(?!\[)/.test(next) ? [] : this.exportsOf(origin.file);
+      }
+    } else if (token.object !== undefined) {
+      const holder = this.originOfLocal(file.absolutePath, token.object);
+      if (holder?.local === '*') origin = this.originOfExport(holder.file, token.name);
+    }
+    return origin && origin.local !== '*' ? [origin] : [];
   }
 
   /** Where a top-level name of a file is declared: that file, or the module it is imported from. */
@@ -239,11 +329,11 @@ export class CodeIndex {
         const target = this.target(file.absolutePath, item.specifier);
         if (target && same(this.originOfExport(target, item.imported))) importedAt.add(item.start);
       }
-      if (!locals.size && !namespaces.size && !importedAt.size) continue;
+      if (!locals.size && !namespaces.size && !importedAt.size && !file.tokens.some((token) => token.loads)) continue;
       const seen = new Set<number>();
       for (const token of file.tokens) {
         const namespace = token.object !== undefined ? namespaces.get(token.object) : undefined;
-        const hit = token.role === 'import' ? importedAt.has(token.start)
+        const hit = token.loads ? token.loads.imported !== '*' && this.originsOfLoad(file.absolutePath, token.loads).some(same) : token.role === 'import' ? importedAt.has(token.start)
           : token.binding === 'module' ? locals.has(token.name)
             : namespace !== undefined && token.binding === 'member' && same(this.originOfExport(namespace, token.name));
         if (!hit || seen.has(token.start)) continue;
@@ -312,8 +402,8 @@ export class CodeIndex {
   /** The declaration an origin points to. */
   definitionOf(origin: Origin): { file: IndexedFile; definition: Definition } | undefined {
     const file = this.filesByPath.get(origin.file);
-    const definition = file?.definitions.find((item) => item.topLevel &&
-      (origin.local === UNNAMED_DEFAULT ? item.unnamed : item.name === origin.local && !item.unnamed));
+    const definition = file?.definitions.find((item) => item.procedure ? origin.local === `${item.procedure}.${item.name}`
+      : item.topLevel && (origin.local === UNNAMED_DEFAULT ? item.unnamed : item.name === origin.local && !item.unnamed));
     return file && definition ? { file, definition } : undefined;
   }
 }

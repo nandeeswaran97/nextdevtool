@@ -10,7 +10,7 @@ import { diffSnapshots } from './analyzer/snapshotDiff.js';
 import { generateSnapshot } from './analyzer/projectIndex.js';
 import { normalizePath } from './analyzer/importResolver.js';
 import { hasInstalledNext } from './analyzer/projectScanner.js';
-import { CodeTools, chooseDisplayRoot, TOOLS } from './mcp/codeTools.js';
+import { CodeTools, chooseDisplayRoot, INSTRUCTIONS, TOOLS } from './mcp/codeTools.js';
 import { SharedTools } from './mcp/dashboardLink.js';
 import { serveStdio } from './mcp/stdio.js';
 import { redactSnapshotEnv } from './ui/env.js';
@@ -90,7 +90,7 @@ async function readSnapshotFile(file: string): Promise<unknown> {
 /** Serve the code search to a coding agent. Stdout carries only protocol messages. */
 async function runMcp(directory: string, app: string | undefined, target: string | undefined, version: string): Promise<void> {
   if (target !== undefined && !isLoopbackTarget(normalizeTargetUrl(target))) {
-    throw new Error(`${normalizeTargetUrl(target)} is not on this computer. The dev_server tool only reads a dev server that runs here.`);
+    throw new Error(`${normalizeTargetUrl(target)} is not on this computer. The errors tool only reads a dev server that runs here.`);
   }
   console.log = console.error;
   keepHeapSmall();
@@ -112,8 +112,8 @@ async function runMcp(directory: string, app: string | undefined, target: string
     name: 'nextdevtool',
     version,
     tools: TOOLS,
-    introduce: () => own.introduce(),
-    callTool: (name, args, { client }) => tools.call(name, args, client),
+    instructions: INSTRUCTIONS,
+    callTool: (name, args) => tools.call(name, args),
   }, process.stdin, process.stdout);
   // Every call is answered, so a first scan that is still running has no reader. The callback waits for the last answer.
   process.stdout.write('', () => process.exit());
@@ -135,7 +135,7 @@ async function main() {
     .description('Started by coding agents, not by you: answers them over stdio, through the running dashboard when there is one')
     .argument('[projectRoot]', 'Path to the Next.js project', process.cwd())
     .option('--app <name-or-path>', 'Select a Next.js app by package name or workspace-relative path')
-    .option('--target <url>', 'Address of the Next.js dev server on this computer, for the dev_server tool')
+    .option('--target <url>', 'Address of the Next.js dev server on this computer, for the errors tool')
     .action((projectRoot: string, options: { app?: string; target?: string }) =>
       runMcp(path.resolve(projectRoot), options.app ?? program.opts<CliOptions>().app, options.target, version));
 

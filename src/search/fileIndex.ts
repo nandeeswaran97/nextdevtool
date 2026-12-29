@@ -3,7 +3,7 @@ import type { SourceFacts } from '../analyzer/sourceFacts.js';
 import { indexSourceLines, type LineLookup } from '../analyzer/sourceLines.js';
 
 /** What a place in the source is. Each match has exactly one role. */
-export type Role = 'definition' | 'usage' | 'import' | 'type' | 'text' | 'string' | 'comment';
+export type Role = 'usage' | 'import' | 'type' | 'string';
 
 export type DefinitionKind = 'component' | 'hook' | 'function' | 'class' | 'method' | 'variable' | 'type';
 
@@ -18,7 +18,7 @@ export interface CodeScope {
 
 export interface Token {
   role: Role;
-  /** Identifier, or the text itself for the text, string and comment roles. */
+  /** Identifier, or the value of a string. */
   name: string;
   start: number;
   scope?: CodeScope;
@@ -31,8 +31,13 @@ export interface Token {
   binding?: 'module' | 'local' | 'member' | 'global';
   /** `ns` in `ns.Card`, when `ns` is itself a module-level name. */
   object?: string;
-  /** Callee when a string is the first argument of a call, as in `t('save')`. */
-  callee?: string;
+  /** Export of another module that is loaded with `import()` or `require()`, as in `(await import('./x')).save`. `*` is all of them. */
+  loads?: ModuleExport;
+}
+
+export interface ModuleExport {
+  specifier: string;
+  imported: string;
 }
 
 export interface Definition {
@@ -48,6 +53,8 @@ export interface Definition {
   member?: true;
   /** A default export with no name. `name` comes from the file name. */
   unnamed?: true;
+  /** Set on a tRPC procedure: the router in this file that holds it. */
+  procedure?: string;
   scope?: CodeScope;
 }
 
@@ -68,9 +75,9 @@ export interface ReExport {
   start: number;
 }
 
-export type FactKind = 'hook' | 'fetch' | 'env' | 'cache';
+export type FactKind = 'fetch' | 'env' | 'cache';
 
-/** A hook call, data call, env read or cached function, with the code around it. */
+/** A data call, env read or cached function, with the code around it. */
 export interface FactSite {
   kind: FactKind;
   name: string;
@@ -107,6 +114,32 @@ export interface CallSite {
   scope?: CodeScope;
 }
 
+/** `router({ list: procedure.query(...), users: usersRouter })` of tRPC. */
+export interface RouterSite {
+  /** Name in this file. A router written inside another one is `outer.key`. */
+  name: string;
+  entries: RouterEntry[];
+}
+
+export interface RouterEntry {
+  /** Missing when all entries of another router are merged in. */
+  key?: string;
+  /** Another router, or a procedure, by its name in this file. Missing for a procedure written here. */
+  ref?: string;
+  /** A router that is loaded on its first use. */
+  loads?: ModuleExport;
+}
+
+/** A call through a chain of names, such as `trpc.users.list.useQuery()`, that can reach a tRPC procedure. */
+export interface ProcedureCall {
+  /** The names between the client and the call. */
+  path: string[];
+  /** The whole chain, as shown to the reader. */
+  name: string;
+  start: number;
+  scope?: CodeScope;
+}
+
 export interface FileIndex {
   source: string;
   lineAt: LineLookup;
@@ -128,6 +161,10 @@ export interface FileIndex {
   strings: Map<string, string>;
   /** Class name to the class it extends. */
   parents: Map<string, string>;
+  routers: RouterSite[];
+  procedureCalls: ProcedureCall[];
+  /** Each `import()` of a path that is built at runtime, with the part of the path that is written out. */
+  runtimeImports: { prefix: string; start: number }[];
   /** First error of a file that does not parse. */
   syntaxError?: { message: string; start: number };
 }
@@ -145,7 +182,7 @@ interface AstNode {
 interface Bindings {
   names: Set<string>;
   /** What a local name stands for, filled in as declarations are visited. */
-  values?: Map<string, { ref?: NameRef; init?: AstNode; inner?: true; param?: NonNullable<CallArgument['param']> }>;
+  values?: Map<string, { ref?: NameRef; init?: AstNode; inner?: true; param?: NonNullable<CallArgument['param']>; module?: string }>;
   parent?: Bindings;
 }
 
@@ -164,13 +201,14 @@ const FUNCTIONS = new Set(['FunctionDeclaration', 'FunctionExpression', 'ArrowFu
 const TYPE_KEYS = new Set(['typeAnnotation', 'typeParameters', 'returnType', 'typeArguments', 'superTypeArguments', 'implements']);
 const VALUE_TS = new Set(['TSAsExpression', 'TSSatisfiesExpression', 'TSNonNullExpression', 'TSInstantiationExpression', 'TSTypeAssertion',
   'TSEnumDeclaration', 'TSEnumBody', 'TSEnumMember', 'TSModuleDeclaration', 'TSModuleBlock', 'TSExportAssignment', 'TSParameterProperty']);
-/** JSX attributes that a visitor can read. */
-const TEXT_ATTRIBUTE = /^(?:placeholder|title|label|alt|description|heading|subtitle|text|tooltip|message|content|aria-(?:label|description|placeholder)|\w*(?:Label|Title|Text|Description|Message|Placeholder))$/;
-/** Object keys that usually hold screen text, as in `{ title: 'Billing' }`. */
-const TEXT_PROPERTY = /^(?:title|label|description|heading|subtitle|tooltip|placeholder|message|text)$/;
 /** Hooks of React Query and of the clients built on it, such as tRPC. */
 const QUERY_HOOK = /^use\w*(?:Query|Queries|Mutation)$/;
-const TEXT_CALL = /^(?:toast|alert|confirm)(?:\.\w+)?$/;
+/** What tRPC clients call at the end of a chain to run a procedure. */
+const PROCEDURE_CALL = /^(?:use(?:Suspense|Prefetch)?(?:Infinite)?Query|useMutation|useSubscription|(?:infiniteQ|q)ueryOptions|(?:mutation|subscription)Options|query|mutate|subscribe|prefetch(?:Infinite)?|fetch(?:Infinite)?|ensure(?:Infinite)?(?:Query)?Data)$/;
+/** Names of server callers, which run a procedure without a method at the end. */
+const CALLER_NAME = /trpc|caller|^(?:api|client|server|t|q)$/i;
+/** Requests of Playwright tests, as in `page.request.get('/api/users')`. */
+const TEST_REQUEST = /(?:^|\.)request\.(get|post|put|patch|delete|head|fetch)$/;
 
 function isNode(value: unknown): value is AstNode {
   return Boolean(value) && typeof value === 'object' && typeof (value as AstNode).type === 'string';
@@ -254,19 +292,6 @@ function declaredNames(statements: readonly AstNode[]): Set<string> {
     if (name) names.add(name);
   }
   return names;
-}
-
-const ENTITIES: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', rsquo: "'", lsquo: "'", ldquo: '"', rdquo: '"', hellip: '…', mdash: '—', ndash: '–', copy: '©' };
-
-function screenText(raw: string): string {
-  return raw
-    .replace(/&(?:#(\d+)|#x([\da-f]+)|(\w+));/gi, (all, decimal?: string, hex?: string, name?: string) => {
-      const code = decimal ? Number(decimal) : hex ? parseInt(hex, 16) : undefined;
-      if (code !== undefined) return code <= 0x10ffff ? String.fromCodePoint(code) : all;
-      return ENTITIES[name ?? ''] ?? all;
-    })
-    .replace(/\s+/g, ' ')
-    .trim();
 }
 
 /** Text of a string or template, with `{expression}` where a value is filled in. Undefined for other nodes. */
@@ -359,6 +384,7 @@ function propertyOf(object: AstNode | undefined, name: string): AstNode | undefi
 
 /** Target of `dynamic(() => import('./Chart'))` and `lazy(() => import('./x').then((m) => m.Chart))`. */
 function lazyImport(value: AstNode | undefined): { specifier: string; imported: string; start: number } | undefined {
+  // `.then((m) => m.Chart)` around the import names the export.
   const call = unwrap(value);
   if (call?.type !== 'CallExpression') return undefined;
   const callee = dottedName(child(call, 'callee'))?.split('.').pop();
@@ -383,7 +409,21 @@ function lazyImport(value: AstNode | undefined): { specifier: string; imported: 
   return specifier ? { specifier, imported, start: body.start } : undefined;
 }
 
-/** Read every name, string and comment in one file, with its role and the code around it. */
+/** The `import('./x')` or `require('./x')` whose module an expression stands for. */
+function loadedModule(value: AstNode | undefined): AstNode | undefined {
+  let node = unwrap(value);
+  if (node?.type === 'AwaitExpression') {
+    node = unwrap(child(node, 'argument'));
+    return node?.type === 'ImportExpression' ? node : undefined;
+  }
+  return node?.type === 'CallExpression' && identifier(child(node, 'callee')) === 'require' && children(node, 'arguments').length === 1 ? node : undefined;
+}
+
+function specifierOf(load: AstNode | undefined): string | undefined {
+  return stringValue(load?.type === 'ImportExpression' ? child(load, 'source') : children(load, 'arguments')[0]);
+}
+
+/** Read every name and string in one file, with its role and the code around it. */
 export function indexFile(source: string, result: ParseResult, facts: SourceFacts, defaultName: string): FileIndex {
   const program = result.program as unknown as AstNode;
   const index: FileIndex = {
@@ -401,9 +441,15 @@ export function indexFile(source: string, result: ParseResult, facts: SourceFact
     clients: new Map(),
     strings: new Map(),
     parents: new Map(),
+    routers: [],
+    procedureCalls: [],
+    runtimeImports: [],
   };
   const { tokens, definitions } = index;
 
+  /** Functions that receive a loaded module, as in `import('./x').then((mod) => mod.save)`. */
+  const moduleParams = new Map<AstNode, string>();
+  const procedures: { router: string; key: AstNode; name: string; whole: AstNode }[] = [];
   const factsAt = new Map<number, FactSite[]>();
   const addFact = (site: FactSite) => {
     index.facts.push(site);
@@ -411,7 +457,6 @@ export function indexFile(source: string, result: ParseResult, facts: SourceFact
     if (list) list.push(site);
     else factsAt.set(site.start, [site]);
   };
-  for (const call of facts.hookCalls) addFact({ kind: 'hook', name: call.name, start: call.start });
   for (const call of facts.dataCalls) {
     // cookies(), headers() and draftMode() are on the list because they are request data. They send no request.
     if (call.label.endsWith('()')) continue;
@@ -495,18 +540,27 @@ export function indexFile(source: string, result: ParseResult, facts: SourceFact
     });
   };
 
-  const text = (role: 'text' | 'string', node: AstNode, value: string, at: Position, detail?: string, callee?: string) => {
-    const name = role === 'text' ? screenText(value) : value;
-    if (!name || (role === 'text' && !/[\p{L}\p{N}]/u.test(name))) return;
-    const lead = role === 'text' && node.type === 'JSXText' ? /^\s*/.exec(value)![0].length : 0;
+  /** Imports whose exports in use are known, so the module as a whole is not. */
+  const read = new Set<number>();
+  const load = (node: { start: number }, specifier: string, imported: string, at: Position, detail: string) => {
     tokens.push({
-      role,
-      name,
-      start: node.start + lead,
+      role: at.inType ? 'type' : 'usage', name: imported, start: node.start, binding: 'member', detail, loads: { specifier, imported },
       ...(at.scope ? { scope: at.scope } : {}),
-      ...(detail ? { detail } : {}),
-      ...(callee ? { callee } : {}),
     });
+  };
+
+  /** `{ save, remove: drop }` taken out of a loaded module. */
+  const loadPattern = (pattern: AstNode, specifier: string, at: Position) => {
+    for (const item of children(pattern, 'properties')) {
+      const key = child(item, 'key');
+      const name = item.computed === true ? undefined : identifier(key) ?? stringValue(key);
+      if (key && name) load(key, specifier, name, at, 'property');
+      else load(item, specifier, '*', at, 'import()');
+    }
+  };
+
+  const string = (node: AstNode, value: string, at: Position) => {
+    if (value) tokens.push({ role: 'string', name: value, start: node.start, ...(at.scope ? { scope: at.scope } : {}) });
   };
 
   const define = (kind: DefinitionKind, id: AstNode, whole: AstNode, at: Position, extra: Partial<Definition> = {}) => {
@@ -698,6 +752,9 @@ export function indexFile(source: string, result: ParseResult, facts: SourceFact
         }
       });
     }
+    const module = moduleParams.get(node);
+    const [first] = params;
+    if (module !== undefined && first?.type === 'Identifier') values.set(first.name as string, { module });
     const inside: Position = {
       inType: at.inType,
       bindings: { names, values, parent: at.bindings },
@@ -706,35 +763,79 @@ export function indexFile(source: string, result: ParseResult, facts: SourceFact
       ...(at.self ? { self: at.self } : {}),
     };
     for (const key of ['typeParameters', 'returnType']) walk(child(node, key), { ...inside, inType: true });
-    walkList(params, inside);
+    if (module !== undefined && first?.type === 'ObjectPattern') loadPattern(first, module, inside);
+    // The parameter that holds a loaded module names it, and is not a use of all of it.
+    const holder = module !== undefined && first?.type === 'Identifier';
+    if (holder) walk(child(first, 'typeAnnotation'), { ...inside, inType: true });
+    walkList(holder ? params.slice(1) : params, inside);
     walk(child(node, 'body'), inside);
   };
 
-  const walkString = (node: AstNode, value: string, at: Position, parent: AstNode | undefined, detail?: string) => {
-    let callee: string | undefined;
-    if (parent?.type === 'CallExpression' && children(parent, 'arguments')[0] === node) callee = dottedName(child(parent, 'callee'));
-    const shown = callee !== undefined && TEXT_CALL.test(callee);
-    text(shown ? 'text' : 'string', node, value, at, detail ?? (callee ? `argument of ${callee}()` : undefined), callee);
+  /** Requests in tests, and calls that can reach a tRPC procedure. */
+  const noteRemoteCall = (node: AstNode, at: Position) => {
+    const names: string[] = [];
+    let base = unwrap(child(node, 'callee'));
+    while (base?.type === 'MemberExpression' && base.computed !== true) {
+      const name = identifier(child(base, 'property'));
+      if (!name) return;
+      names.unshift(name);
+      base = unwrap(child(base, 'object'));
+    }
+    if (names.length < 2) return;
+    const root = identifier(base) ?? (base?.type === 'CallExpression' ? dottedName(child(base, 'callee')) : undefined);
+    if (!root) return;
+    const name = [identifier(base) ?? `${root}()`, ...names].join('.');
+    const scope = at.scope ? { scope: at.scope } : {};
+    const verb = TEST_REQUEST.exec(name)?.[1];
+    if (verb && !factsAt.has(node.start)) {
+      const url = findUrl(children(node, 'arguments')[0], source);
+      if (url !== undefined) index.facts.push({ kind: 'fetch', name, start: node.start, url, ...(verb === 'fetch' ? {} : { method: verb.toUpperCase() }), ...scope });
+    }
+    if (PROCEDURE_CALL.test(names.at(-1)!)) index.procedureCalls.push({ path: names.slice(0, -1), name, start: node.start, ...scope });
+    else if (CALLER_NAME.test(root.split('.').pop()!)) index.procedureCalls.push({ path: names, name, start: node.start, ...scope });
   };
 
-  /** Strings that JSX renders directly, including both sides of `cond ? 'Save' : 'Saving'`. */
-  const walkRendered = (value: AstNode | undefined, at: Position, detail?: string) => {
+  /** Routers of tRPC. Each procedure in one can be followed on its own. */
+  const noteRouter = (value: AstNode | undefined, name: string): boolean => {
     const node = unwrap(value);
-    if (!node) return;
-    const literal = template(node, source);
-    if (literal !== undefined && node.type !== 'BinaryExpression') {
-      text('text', node, literal, at, detail);
-      walkList(children(node, 'expressions'), at);
-    } else if (node.type === 'ConditionalExpression') {
-      walk(child(node, 'test'), at);
-      walkRendered(child(node, 'consequent'), at, detail);
-      walkRendered(child(node, 'alternate'), at, detail);
-    } else if (node.type === 'LogicalExpression') {
-      walk(child(node, 'left'), at);
-      walkRendered(child(node, 'right'), at, detail);
+    const callee = node?.type === 'CallExpression' ? dottedName(child(node, 'callee'))?.split('.').pop() : undefined;
+    const args = children(node, 'arguments');
+    const entries: RouterEntry[] = [];
+    if (callee && /^mergeRouters$/.test(callee)) {
+      for (const [position, item] of args.entries()) {
+        const ref = identifier(unwrap(item)) ?? (noteRouter(item, `${name}.${position}`) ? `${name}.${position}` : undefined);
+        if (ref) entries.push({ ref });
+      }
     } else {
-      walk(node, at);
+      const object = node?.type === 'ObjectExpression' ? node : callee && /router$/i.test(callee) ? unwrap(args[0]) : undefined;
+      if (object?.type !== 'ObjectExpression') return false;
+      for (const item of children(object, 'properties')) {
+        if (item.type === 'SpreadElement') {
+          const ref = identifier(unwrap(child(item, 'argument')));
+          if (ref) entries.push({ ref });
+          continue;
+        }
+        const key = child(item, 'key');
+        const own = identifier(key) ?? stringValue(key);
+        const inner = unwrap(child(item, 'value'));
+        if (!key || own === undefined || item.computed === true) continue;
+        const member = unwrap(child(inner, 'callee'));
+        const lazy = lazyImport(inner);
+        const ref = identifier(inner);
+        // A plain object is a router only when the source says that it holds procedures.
+        if (inner?.type === 'CallExpression' && member?.type === 'MemberExpression' && /^(?:query|mutation|subscription)$/.test(identifier(child(member, 'property')) ?? '') &&
+          (node !== object || /procedure/i.test(source.slice(inner.start, member.end)))) {
+          procedures.push({ router: name, key, name: own, whole: item });
+          entries.push({ key: own });
+        } else if (ref) entries.push({ key: own, ref });
+        else if (lazy) entries.push({ key: own, loads: { specifier: lazy.specifier, imported: lazy.imported } });
+        else if (inner && noteRouter(inner, `${name}.${own}`)) entries.push({ key: own, ref: `${name}.${own}` });
+      }
+      if (node === object && !entries.some((entry) => !entry.ref && !entry.loads)) return false;
     }
+    if (!entries.length) return false;
+    index.routers.push({ name, entries });
+    return true;
   };
 
   const walkElementName = (node: AstNode | undefined, at: Position) => {
@@ -745,7 +846,9 @@ export function indexFile(source: string, result: ParseResult, facts: SourceFact
       if (object && object.type !== 'JSXMemberExpression' && identifier(object) && identifier(object) !== 'this') reference(object, at, 'element');
       else walkElementName(object, at);
       const property = child(node, 'property');
-      if (property) {
+      const module = identifier(object) ? valueOf(identifier(object)!, at.bindings)?.module : undefined;
+      if (property && module !== undefined) load(property, module, property.name as string, at, 'element');
+      else if (property) {
         const owner = identifier(object);
         tokens.push({
           role: 'usage', name: property.name as string, start: property.start, binding: 'member', detail: 'element',
@@ -846,14 +949,33 @@ export function indexFile(source: string, result: ParseResult, facts: SourceFact
         walk(child(node, 'body'), inside);
         return;
       }
-      case 'Identifier':
+      case 'Identifier': {
+        const module = parent?.type === 'MemberExpression' ? undefined : valueOf(node.name as string, at.bindings)?.module;
+        if (module !== undefined) load(node, module, '*', at, 'import()');
         reference(node, at, parent?.type === 'CallExpression' && child(parent, 'callee') === node ? 'call' : undefined);
         walk(child(node, 'typeAnnotation'), { ...at, inType: true });
         return;
+      }
+      case 'ImportExpression': {
+        const specifier = specifierOf(node);
+        if (specifier === undefined) index.runtimeImports.push({ prefix: template(child(node, 'source'), source)?.split('{')[0] ?? '', start: node.start });
+        else if (!read.has(node.start)) load(node, specifier, '*', at, 'import()');
+        walk(child(node, 'source'), at);
+        return;
+      }
       case 'MemberExpression': {
         const object = child(node, 'object');
-        walk(object, at);
         const property = child(node, 'property');
+        const named = node.computed !== true && property ? identifier(property) : undefined;
+        const loaded = named ? loadedModule(object) : undefined;
+        const holder = named ? identifier(unwrap(object)) : undefined;
+        const module = specifierOf(loaded) ?? (holder ? valueOf(holder, at.bindings)?.module : undefined);
+        if (loaded) read.add(loaded.start);
+        walk(object, at, named ? node : undefined);
+        if (named && module !== undefined) {
+          load(property!, module, named, at, parent?.type === 'CallExpression' && child(parent, 'callee') === node ? 'call' : 'property');
+          return;
+        }
         if (node.computed === true || !property || !identifier(property)) walk(property, at);
         else member(property, at, parent?.type === 'CallExpression' && child(parent, 'callee') === node ? 'call' : 'property', object);
         return;
@@ -872,7 +994,7 @@ export function indexFile(source: string, result: ParseResult, facts: SourceFact
         const pattern = parent?.type === 'ObjectPattern';
         if (node.computed === true) walk(key, at);
         else if (key && name && node.shorthand !== true) member(key, at, 'property');
-        else if (key && stringValue(key) !== undefined) text('string', key, stringValue(key)!, at, 'property');
+        else if (key && stringValue(key) !== undefined) string(key, stringValue(key)!, at);
         const fn = pattern ? undefined : functionBehind(value);
         if (fn && key && name && node.shorthand !== true) {
           define('method', key, node, at, { member: true });
@@ -880,9 +1002,7 @@ export function indexFile(source: string, result: ParseResult, facts: SourceFact
           else walkNamedCall(value, fn, name, at);
           return;
         }
-        const literal = stringValue(unwrap(value));
-        if (!pattern && name && literal !== undefined && TEXT_PROPERTY.test(name) && /\s|^[A-Z]/.test(literal)) text('text', unwrap(value)!, literal, at, name);
-        else walk(value, !pattern && name && unwrap(value)?.type === 'ObjectExpression' && at.container ? { ...at, container: `${at.container}.${name}`, self: `${at.container}.${name}` } : at, node);
+        walk(value, !pattern && name && unwrap(value)?.type === 'ObjectExpression' && at.container ? { ...at, container: `${at.container}.${name}`, self: `${at.container}.${name}` } : at, node);
         return;
       }
       case 'MethodDefinition':
@@ -910,7 +1030,26 @@ export function indexFile(source: string, result: ParseResult, facts: SourceFact
       case 'CallExpression':
       case 'NewExpression': {
         const callee = child(node, 'callee');
-        if (node.type === 'CallExpression') noteCallSite(node, at);
+        if (node.type === 'CallExpression') {
+          noteCallSite(node, at);
+          noteRemoteCall(node, at);
+          const required = loadedModule(node);
+          if (required && specifierOf(required) !== undefined && !read.has(node.start)) load(node, specifierOf(required)!, '*', at, 'import()');
+          const lazy = lazyImport(node);
+          if (lazy && lazy.imported === 'default' && !read.has(lazy.start)) {
+            read.add(lazy.start);
+            load(lazy, lazy.specifier, 'default', at, 'import()');
+          }
+          const target = unwrap(child(unwrap(callee), 'object'));
+          const [then] = children(node, 'arguments').map(unwrap);
+          if (target?.type === 'ImportExpression' && identifier(child(unwrap(callee), 'property')) === 'then' && then && FUNCTIONS.has(then.type) && !read.has(target.start)) {
+            const specifier = specifierOf(target);
+            if (specifier !== undefined) {
+              read.add(target.start);
+              moduleParams.set(then, specifier);
+            }
+          }
+        }
         walk(callee, at, node);
         walk(child(node, 'typeArguments'), { ...at, inType: true });
         const args = children(node, 'arguments');
@@ -932,19 +1071,15 @@ export function indexFile(source: string, result: ParseResult, facts: SourceFact
           : at.scope;
         const inside: Position = { ...at, ...(scope ? { scope } : {}) };
         walkList(children(opening, 'attributes'), inside);
-        for (const item of children(node, 'children')) {
-          if (item.type === 'JSXText') text('text', item, item.value as string, inside);
-          else if (item.type === 'JSXExpressionContainer') walkRendered(child(item, 'expression'), inside);
-          else walk(item, inside);
-        }
+        walkList(children(node, 'children'), inside);
         return;
       }
       case 'JSXFragment':
-        for (const item of children(node, 'children')) {
-          if (item.type === 'JSXText') text('text', item, item.value as string, at);
-          else if (item.type === 'JSXExpressionContainer') walkRendered(child(item, 'expression'), at);
-          else walk(item, at);
-        }
+        walkList(children(node, 'children'), at);
+        return;
+      case 'JSXSpreadAttribute':
+        tokens.push({ role: 'usage', name: '...', start: node.start, binding: 'member', detail: 'prop', ...(at.scope ? { scope: at.scope } : {}) });
+        walkChildren(node, at);
         return;
       case 'JSXAttribute': {
         const key = child(node, 'name');
@@ -952,20 +1087,18 @@ export function indexFile(source: string, result: ParseResult, facts: SourceFact
         if (key && name && !name.includes('-')) member(key, at, 'prop');
         const value = child(node, 'value');
         const content = value?.type === 'JSXExpressionContainer' ? child(value, 'expression') : value;
-        if (name && TEXT_ATTRIBUTE.test(name)) walkRendered(content, at, `${name} prop`);
-        else if (name && functionBehind(content) === unwrap(content) && content) walkFunction(unwrap(content)!, at);
+        if (name && functionBehind(content) === unwrap(content) && content) walkFunction(unwrap(content)!, at);
         else walk(content, at);
         return;
       }
       case 'Literal': {
         const value = stringValue(node);
-        if (value !== undefined && !at.inType) walkString(node, value, at, parent);
-        else if (value !== undefined) text('string', node, value, at, 'type');
+        if (value !== undefined) string(node, value, at);
         return;
       }
       case 'TemplateLiteral': {
         const value = template(node, source);
-        if (value !== undefined) walkString(node, value, at, parent);
+        if (value !== undefined) string(node, value, at);
         for (const key of ['expressions', 'types']) walkList(children(node, key), at);
         return;
       }
@@ -1026,6 +1159,7 @@ export function indexFile(source: string, result: ParseResult, facts: SourceFact
         for (const target of patternNames(id, [])) {
           const lazy = target === id ? lazyImport(init) : undefined;
           if (lazy && at.bindings === moduleBindings) {
+            read.add(lazy.start);
             index.imports.push({ local: name!, typeOnly: false, ...lazy });
             if (lazy.imported !== 'default') tokens.push({ role: 'import', name: lazy.imported, start: lazy.start, detail: `from ${lazy.specifier} as ${name}` });
           }
@@ -1039,13 +1173,22 @@ export function indexFile(source: string, result: ParseResult, facts: SourceFact
         walk(child(id, 'typeAnnotation'), { ...at, inType: true });
         if (id && !name) walkPattern(id, at);
         const top = at.bindings === moduleBindings;
+        const loaded = loadedModule(init);
+        const holder = identifier(unwrap(init));
+        const module = specifierOf(loaded) ?? (holder ? valueOf(holder, at.bindings)?.module : undefined);
+        if (module !== undefined && id?.type === 'ObjectPattern') loadPattern(id, module, at);
+        if (loaded && module !== undefined && (name || id?.type === 'ObjectPattern')) {
+          read.add(loaded.start);
+          if (name && top) index.imports.push({ local: name, specifier: module, imported: '*', start: loaded.start, typeOnly: false });
+        }
+        if (name && top) noteRouter(init, name);
         const called = returnsFunction(init) ? undefined : instanceRef(init, at);
         if (name && top) noteValue(name, init, at, true);
         else if (!top) {
           at.bindings.values ??= new Map();
           if (name) {
             const ref = fn && (!wrapped || returnsFunction(init)) ? splitRef(inContainer(at.container, name)) : called;
-            at.bindings.values.set(name, { ...(ref ? { ref } : {}), ...(init && node.kind === 'const' ? { init } : {}) });
+            at.bindings.values.set(name, { ...(module !== undefined ? { module } : {}), ...(ref ? { ref } : {}), ...(init && node.kind === 'const' ? { init } : {}) });
             if (called) noteValue(name, init, at, false);
           }
         }
@@ -1136,6 +1279,7 @@ export function indexFile(source: string, result: ParseResult, facts: SourceFact
     }
     const fn = functionBehind(node);
     const own = identifier(child(fn, 'id')) ?? defaultName;
+    noteRouter(node, UNNAMED_DEFAULT);
     index.exports.set('default', UNNAMED_DEFAULT);
     define(fn ? functionKind(own, fn) : 'variable', whole, whole, at, { name: own, unnamed: true });
     if (fn && fn === direct) walkFunction(fn, at, own);
@@ -1149,10 +1293,12 @@ export function indexFile(source: string, result: ParseResult, facts: SourceFact
 
   walkList(children(program, 'body'), { bindings: moduleBindings, inType: false });
 
-  for (const comment of result.comments) {
-    const value = comment.value.replace(/^[*\s]+|[*\s]+$/g, '').replace(/\s*\n\s*\*?\s*/g, ' ');
-    if (value) tokens.push({ role: 'comment', name: value, start: comment.start });
+  for (const { router, key, name, whole } of procedures) {
+    const known = definitions.find((item) => item.start === key.start);
+    if (known) known.procedure = router;
+    else definitions.push({ kind: 'method', name, start: key.start, from: whole.start, end: whole.end, topLevel: false, member: true, procedure: router });
   }
+
   tokens.sort((a, b) => a.start - b.start);
   return index;
 }

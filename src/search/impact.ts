@@ -1,9 +1,11 @@
 import path from 'node:path';
 import { TEST_FILE } from '../analyzer/clientModules.js';
-import type { ApiEndpointInfo, RouteInfo } from '../types.js';
-import type { CodeIndex, IndexedFile, Origin } from './codeIndex.js';
+import type { ApiEndpointInfo, ProjectSnapshot, RouteInfo } from '../types.js';
+import type { CodeIndex, IndexedFile } from './codeIndex.js';
 import type { Definition } from './fileIndex.js';
-import { originOf, type SymbolPlace } from './search.js';
+import { keyOf, linkProcedures } from './procedures.js';
+import { handlersFor, originOf, type SymbolPlace } from './search.js';
+import { readRequestPath } from './urls.js';
 
 /** A declaration, or a whole file when `definition` is missing, that depends on the edited code. */
 export interface Dependent {
@@ -24,17 +26,19 @@ export interface Impact {
   handlers: { endpoint: ApiEndpointInfo; by: Dependent }[];
   middleware: { file: string; by: Dependent }[];
   tests: IndexedFile[];
+  /** Places that may use the code too, which the source does not settle. */
+  unsure: string[];
 }
 
 interface Edge { user: string; file: IndexedFile; definition?: Definition; start: number }
 
-const keyOf = (origin: Origin) => `${origin.file}\0${origin.local}`;
 /** Code outside every declaration of a file. It runs whenever the file is imported. */
 const REST = '*rest*';
 
 /** Follow uses backwards from some declarations to the routes that reach them. */
 export function findImpact(index: CodeIndex, places: readonly SymbolPlace[]): Impact {
   const users = mapUsers(index);
+  const { inside } = linkProcedures(index);
   const reached = new Map<string, Dependent>();
   const queue: string[] = [];
   const reach = (key: string, item: Dependent) => {
@@ -49,6 +53,11 @@ export function findImpact(index: CodeIndex, places: readonly SymbolPlace[]): Im
     for (const { user, file, definition, start } of users.get(key) ?? []) {
       reach(user, { file, start, through, ...(definition ? { definition } : {}) });
     }
+    // A router that changes can change each procedure in it.
+    for (const origin of inside.get(key) ?? []) {
+      const place = index.definitionOf(origin);
+      if (place) reach(keyOf(origin), { ...place, start: place.definition.start, through });
+    }
     // Every declaration of a file waits for the code around it, except in a test.
     if (!through.definition && !TEST_FILE.test(through.file.appPath)) {
       for (const definition of through.file.definitions) {
@@ -60,7 +69,7 @@ export function findImpact(index: CodeIndex, places: readonly SymbolPlace[]): Im
   const all = [...reached.values()];
   const byFile = new Map<string, Dependent[]>();
   for (const item of all) byFile.set(item.file.appPath, [...byFile.get(item.file.appPath) ?? [], item]);
-  const impact: Impact = { dependents: all.slice(edited), pages: [], around: [], handlers: [], middleware: [], tests: [] };
+  const impact: Impact = { dependents: all.slice(edited), pages: [], around: [], handlers: [], middleware: [], tests: [], unsure: findUnsure(index, all) };
   const { routes, apiEndpoints, middleware } = index.snapshot;
   const pages = routes.filter((route) => route.kind === 'page');
   // A route file can also be reached through a helper it exports, so any name in it counts.
@@ -98,35 +107,110 @@ function reexported(index: CodeIndex, appPath: string, reached: ReadonlyMap<stri
   return undefined;
 }
 
+/** Imports of a path built at runtime that can load a file which is reached, and files that could not be read whole. */
+function findUnsure(index: CodeIndex, reached: readonly Dependent[]): string[] {
+  const files = new Set(reached.map(({ file }) => file.absolutePath));
+  const unsure: string[] = [];
+  for (const file of index.files.values()) {
+    if (file.syntaxError) unsure.push(`${file.path}:${file.lineAt(file.syntaxError.start)} has a syntax error, so its uses may be missing`);
+    if (TEST_FILE.test(file.appPath)) continue;
+    for (const { prefix, start } of file.runtimeImports) {
+      const folder = /^\.{1,2}\//.test(prefix) ? path.join(path.dirname(file.absolutePath), prefix) : undefined;
+      if (folder && [...files].some((item) => item.startsWith(folder))) unsure.push(`${file.path}:${file.lineAt(start)} imports a path under ${prefix} that is built at runtime`);
+    }
+  }
+  return unsure;
+}
+
+/** The declaration around a place. A tRPC procedure counts apart from its router. */
+export function ownerOf(file: IndexedFile): (start: number) => Definition | undefined {
+  const top = file.definitions.filter((item) => item.topLevel);
+  const procedures = file.definitions.filter((item) => item.procedure);
+  const around = (start: number) => (item: Definition) => start >= item.from && start < item.end;
+  return (start) => {
+    const inner = procedures.filter(around(start));
+    return inner.length ? inner.reduce((a, b) => b.from > a.from ? b : a) : top.find(around(start));
+  };
+}
+
+/** How many files use a declaration, tests left out. */
+export function countUsingFiles(index: CodeIndex, key: string): number {
+  return new Set((mapUsers(index).get(key) ?? []).filter(({ file }) => !TEST_FILE.test(file.appPath)).map(({ file }) => file)).size;
+}
+
+const kept = new WeakMap<ProjectSnapshot, Map<string, Edge[]>>();
+const API_FILE = /(?:^|\/)(?:route\.[cm]?[jt]sx?$|pages\/api\/)/;
+
 /** For each declaration, the declarations that use it. */
 function mapUsers(index: CodeIndex): Map<string, Edge[]> {
+  const known = kept.get(index.snapshot);
+  if (known) return known;
   const users = new Map<string, Edge[]>();
+  const links = linkProcedures(index);
+  const add = (target: string, edge: Edge) => {
+    const list = users.get(target);
+    if (list) list.push(edge);
+    else users.set(target, [edge]);
+  };
+  const userKey = (file: IndexedFile, definition: Definition | undefined) => definition ? keyOf(originOf({ file, definition })) : `${file.absolutePath}\0${REST}`;
   for (const file of index.files.values()) {
-    const own = file.definitions.filter((item) => item.topLevel);
+    const owner = ownerOf(file);
     const seen = new Set<string>();
     for (const token of file.tokens) {
       if (token.role !== 'usage' && token.role !== 'type') continue;
-      let origin: Origin | undefined;
-      if (token.binding === 'module') origin = index.originOfLocal(file.absolutePath, token.name);
-      else if (token.object !== undefined) {
-        const holder = index.originOfLocal(file.absolutePath, token.object);
-        if (holder?.local === '*') origin = index.originOfExport(holder.file, token.name);
+      if (!token.loads && token.binding !== 'module' && token.object === undefined) continue;
+      const origins = index.originsOf(file, token);
+      if (!origins.length) continue;
+      const definition = owner(token.start);
+      const user = userKey(file, definition);
+      for (const origin of origins) {
+        const target = keyOf(origin);
+        // The procedures of a router are followed one by one, so the routers that hold it say nothing more.
+        if (links.routers.has(target) && links.routers.has(user)) continue;
+        if (user === target || seen.has(`${user}\0${target}`)) continue;
+        // `Card.displayName = 'Card'` does not tie Card to the rest of its file.
+        if (!definition && origin.file === file.absolutePath) continue;
+        // Using a class or a value as a type has no effect when the code runs.
+        if (token.role === 'type' && index.definitionOf(origin)?.definition.kind !== 'type') continue;
+        seen.add(`${user}\0${target}`);
+        add(target, { user, file, start: token.start, ...(definition ? { definition } : {}) });
       }
-      if (!origin || origin.local === '*') continue;
-      const definition = own.find((item) => token.start >= item.from && token.start < item.end);
-      const user = definition ? keyOf(originOf({ file, definition })) : `${file.absolutePath}\0${REST}`;
-      const target = keyOf(origin);
-      if (user === target || seen.has(`${user}\0${target}`)) continue;
-      // `Card.displayName = 'Card'` does not tie Card to the rest of its file.
-      if (!definition && origin.file === file.absolutePath) continue;
-      // Using a class or a value as a type has no effect when the code runs.
-      if (token.role === 'type' && index.definitionOf(origin)?.definition.kind !== 'type') continue;
-      seen.add(`${user}\0${target}`);
-      const edge: Edge = { user, file, start: token.start, ...(definition ? { definition } : {}) };
-      const list = users.get(target);
-      if (list) list.push(edge);
-      else users.set(target, [edge]);
     }
   }
+  // A handler is used by the code that sends requests to it.
+  for (const file of index.files.values()) {
+    for (const site of file.facts) {
+      if (site.kind !== 'fetch' || !site.url || site.forwards) continue;
+      for (const endpoint of handlersFor(index, readRequestPath(site.url, index.snapshot.nextConfig?.basePath))) {
+        const handler = index.byAppPath(endpoint.file)?.absolutePath;
+        if (!handler || handler === file.absolutePath || (site.method && endpoint.methods.length && !endpoint.methods.some((method) => method === site.method))) continue;
+        const definition = ownerOf(file)(site.start);
+        const names = [...(site.method ? [site.method] : endpoint.methods), 'default'];
+        for (const name of names) {
+          const origin = index.originOfExport(handler, name);
+          if (origin) add(keyOf(origin), { user: userKey(file, definition), file, start: site.start, ...(definition ? { definition } : {}) });
+        }
+      }
+    }
+  }
+  for (const [target, uses] of links.uses) {
+    for (const { file, call } of uses) {
+      const definition = ownerOf(file)(call.start);
+      add(target, { user: userKey(file, definition), file, start: call.start, ...(definition ? { definition } : {}) });
+    }
+  }
+  // `createCaller(usersRouter).list()` names the router and the procedure apart, and an API route serves all of its router.
+  for (const [router, procedures] of links.inside) {
+    const outside = (users.get(router) ?? []).filter(({ user }) => !links.routers.has(user));
+    for (const edge of outside) {
+      const names = API_FILE.test(edge.file.appPath) ? undefined
+        : new Set(edge.file.tokens.filter((token) => token.binding === 'member' && (!edge.definition || (token.start >= edge.definition.from && token.start < edge.definition.end))).map((token) => token.name));
+      for (const origin of procedures) {
+        const name = origin.local.split('.').pop()!;
+        if (!names || names.has(name)) add(keyOf(origin), edge);
+      }
+    }
+  }
+  kept.set(index.snapshot, users);
   return users;
 }

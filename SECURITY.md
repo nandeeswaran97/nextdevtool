@@ -10,7 +10,6 @@
 - `nextdevtool mcp` answers only the process that started it, over stdin and stdout, and opens no port. It asks the ports 4747 to 4756 on this computer for a dashboard of the same project and version, and sends its calls there when one answers.
 - The tools never change the source, do not run project code and do not read `.env` files. `check_edit` runs `git` to read the last commit, writes its source to a temporary folder and deletes it after the scan. Results contain source code, which the coding agent may send to its model provider. Values that look like hardcoded credentials are masked, but the check knows common formats only, so do not rely on it to hide secrets.
 - The question about coding agents changes settings only for the agents you pick. It keeps other settings, and leaves a file alone that it cannot read. `~/.nextdevtool/asked.json` lists the projects where it was answered.
-- Agent notes are saved in `.nextdevtool/memory.json` in the app folder, by agents and by the dashboard. Anyone who can open the dashboard can read and change them. Agents are told to treat notes as information, but a note reaches the agent as text, so review notes that come from someone else, for example with a cloned repository.
 
 ## Pre-release verification
 

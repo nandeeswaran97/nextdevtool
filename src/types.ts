@@ -674,37 +674,3 @@ export interface VisualizerServer {
   target: DevServerHint | null;
   close: () => Promise<void>;
 }
-
-export type NoteKind = 'decision' | 'warning' | 'todo' | 'remark';
-
-/** Code that a note is about. `files` are relative to the app folder, and `hash` is the code as it was when the note was last confirmed. */
-export interface NoteLink {
-  type: 'route' | 'symbol' | 'file';
-  /** Route path or declared name. A file link has none. */
-  name?: string;
-  files: string[];
-  hash: string;
-}
-
-/** Something a coding agent or a person wanted later sessions to know. */
-export interface Note {
-  id: string;
-  /** Goes up with each change, so two writers cannot overwrite each other. */
-  version: number;
-  kind: NoteKind;
-  text: string;
-  links: NoteLink[];
-  pinned: boolean;
-  /** Who wrote it: the name of the agent, or "dashboard". */
-  author: string;
-  createdAt: string;
-  updatedAt: string;
-}
-
-/** `changed` and `missing` mean that the note may no longer be true. */
-export type NoteLinkState = 'same' | 'changed' | 'missing';
-
-export interface CheckedNote extends Note {
-  links: (NoteLink & { state: NoteLinkState })[];
-  stale: boolean;
-}

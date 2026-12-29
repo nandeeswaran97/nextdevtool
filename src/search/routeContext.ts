@@ -2,16 +2,17 @@ import path from 'node:path';
 import type { ApiEndpointInfo, RouteInfo } from '../types.js';
 import type { CodeIndex, IndexedFile, Origin } from './codeIndex.js';
 import type { Definition, FactSite } from './fileIndex.js';
+import { keyOf, linkProcedures, type ProcedureUse } from './procedures.js';
 import { routeFiles } from './search.js';
 
 /** What a set of route files uses. */
 export interface RouteUse {
-  /** Components the route renders, nearest to the page first. */
-  components: { file: IndexedFile; definition: Definition }[];
-  /** Everything it uses by name, components included, in the same order. */
-  declarations: { file: IndexedFile; definition: Definition }[];
+  /** Components the route renders, nearest to the page first. `parent` is the key of the component that leads to it. */
+  components: { file: IndexedFile; definition: Definition; parent?: string }[];
   actions: ApiEndpointInfo[];
   facts: { file: IndexedFile; site: FactSite }[];
+  /** Calls to tRPC procedures. What a procedure uses is left out, because it runs in a request of its own. */
+  procedures: ProcedureUse[];
 }
 
 export interface RouteContext {
@@ -42,6 +43,7 @@ export function describeRoute(index: CodeIndex, wanted: string): RouteContext {
     if (file) actionsAt.set(`${file.absolutePath}\0${endpoint.action}`, endpoint);
   }
 
+  const links = linkProcedures(index);
   const starts = new Set(routes.flatMap((route) => index.byAppPath(route.file)?.absolutePath ?? []));
   const seen = new Set<string>();
   const opened = new Set<string>();
@@ -49,13 +51,13 @@ export function describeRoute(index: CodeIndex, wanted: string): RouteContext {
 
   // What the page uses is collected first, so `shared` holds only the rest.
   const collect = (from: readonly RouteInfo[]): RouteUse => {
-    const queue: Origin[] = [];
-    const visit = (origin: Origin | undefined) => {
+    const queue: { origin: Origin; parent?: string }[] = [];
+    const visit = (origin: Origin | undefined, parent?: string) => {
       if (!origin) return;
-      const key = `${origin.file}\0${origin.local}`;
+      const key = keyOf(origin);
       if (seen.has(key)) return;
       seen.add(key);
-      queue.push(origin);
+      queue.push({ origin, ...(parent !== undefined ? { parent } : {}) });
     };
     for (const route of from) {
       const file = index.byAppPath(route.file);
@@ -65,10 +67,11 @@ export function describeRoute(index: CodeIndex, wanted: string): RouteContext {
     }
 
     const components: RouteUse['components'] = [];
-    const declarations: RouteUse['declarations'] = [];
     const actions: ApiEndpointInfo[] = [];
     const facts: RouteUse['facts'] = [];
-    const read = (file: IndexedFile, inside: (position: number) => boolean) => {
+    const procedures: ProcedureUse[] = [];
+    const read = (file: IndexedFile, inside: (position: number) => boolean, parent?: string) => {
+      for (const call of file.procedureCalls) if (inside(call.start) && links.behind(call).length) procedures.push({ file, call });
       for (const site of file.facts) {
         if (taken.has(site) || !inside(site.start)) continue;
         taken.add(site);
@@ -76,17 +79,12 @@ export function describeRoute(index: CodeIndex, wanted: string): RouteContext {
       }
       for (const token of file.tokens) {
         if (token.role !== 'usage' || !inside(token.start)) continue;
-        if (token.binding === 'module') {
-          const origin = index.originOfLocal(file.absolutePath, token.name);
-          if (origin && origin.local !== '*') visit(origin);
-        } else if (token.object !== undefined) {
-          const origin = index.originOfLocal(file.absolutePath, token.object);
-          if (origin?.local === '*') visit(index.originOfExport(origin.file, token.name));
-        }
+        if (!token.loads && token.binding !== 'module' && token.object === undefined) continue;
+        for (const origin of index.originsOf(file, token)) if (!links.routers.has(keyOf(origin))) visit(origin, parent);
       }
     };
 
-    for (const origin of queue) {
+    for (const { origin, parent } of queue) {
       const file = index.files.get(origin.file);
       if (!file) continue;
       const action = actionsAt.get(`${origin.file}\0${origin.local}`);
@@ -104,11 +102,11 @@ export function describeRoute(index: CodeIndex, wanted: string): RouteContext {
       const place = index.definitionOf(origin);
       if (!place) continue;
       const { definition } = place;
-      declarations.push(place);
-      if (definition.kind === 'component' && !starts.has(origin.file)) components.push(place);
-      read(file, (position) => position >= definition.from && position < definition.end);
+      const component = definition.kind === 'component' && !starts.has(origin.file) && !/\.[cm]?ts$/.test(origin.file);
+      if (component) components.push({ ...place, ...(parent !== undefined ? { parent } : {}) });
+      read(file, (position) => position >= definition.from && position < definition.end, component ? keyOf(origin) : parent);
     }
-    return { components, declarations, actions, facts };
+    return { components, actions, facts, procedures };
   };
   return { main, around, own: collect(main), shared: collect([...around].reverse()) };
 }

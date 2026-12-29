@@ -89,12 +89,12 @@ export class ProjectIndex {
     return this.modules;
   }
 
-  /** Resolve an import to a scanned file. Undefined for packages and files outside the scan. */
-  resolveScanned(fromFile: string, specifier: string): string | undefined {
+  /** Resolve an import to a scanned file, or to one of `extras`. Undefined for packages and other files. */
+  resolveScanned(fromFile: string, specifier: string, extras?: ReadonlyMap<string, unknown>): string | undefined {
     const known = this.modules.get(fromFile)?.importTargets?.get(specifier);
     if (known) return known;
     const hit = this.resolver.resolve(fromFile, specifier);
-    return hit && this.modules.has(hit) ? hit : undefined;
+    return hit && (this.modules.has(hit) || extras?.has(hit)) ? hit : undefined;
   }
 
   /** Source files on disk now: the app's, and those of the shared packages in use. */
