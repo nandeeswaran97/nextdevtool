@@ -3,11 +3,13 @@ import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdtemp, mkdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
+import { Server } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { normalizeTargetUrl, resolveDevServerTarget } from '../dist/server/resolveTarget.js';
+import { listenOnFreePort } from '../dist/server/listen.js';
 import { startVisualizerServer } from '../dist/server/index.js';
 import { dashboardProtection, readBoundedText } from '../dist/server/security.js';
 import { Hono } from 'hono';
@@ -121,7 +123,7 @@ test('the port probe prefers /_next/mcp and still reports a Next server without 
   }
 });
 
-test('the dashboard serves the package UI, SSE updates, and the next free port', async () => {
+test('the dashboard serves the package UI, SSE updates, and the next free port', async (t) => {
   const fixture = await makeFixture();
   await writeFile(
     path.join(fixture, 'next.config.mjs'),
@@ -134,6 +136,8 @@ test('the dashboard serves the package UI, SSE updates, and the next free port',
     response.writeHead(200);
     response.end('busy');
   });
+  // Also when the dashboard does not start, because an open server keeps this process from ending.
+  t.after(() => blocker.server.close());
   const server = await startVisualizerServer({
     projectRoot: fixture,
     port: blocker.port,
@@ -211,9 +215,27 @@ test('the dashboard serves the package UI, SSE updates, and the next free port',
     await reader.cancel();
   } finally {
     await server.close();
-    blocker.server.close();
     await rm(fixture, { recursive: true, force: true });
   }
+});
+
+test('a port that Windows reserves is skipped, and a privileged one is reported', async (t) => {
+  const { listen: original } = Server.prototype;
+  const holder = await listen(0, () => undefined);
+  const { port } = holder;
+  await new Promise((resolve) => holder.server.close(resolve));
+  const tried = [];
+  t.mock.method(Server.prototype, 'listen', function (asked, ...rest) {
+    tried.push(asked);
+    if (asked !== port && asked !== 80) return original.call(this, asked, ...rest);
+    process.nextTick(() => this.emit('error', Object.assign(new Error(`listen EACCES: permission denied 127.0.0.1:${asked}`), { code: 'EACCES' })));
+    return this;
+  });
+  const found = await listenOnFreePort(new Hono(), '127.0.0.1', port);
+  t.after(() => found.server.close());
+  assert.ok(found.port > port);
+  assert.deepEqual(tried.slice(0, 2), [port, port + 1]);
+  await assert.rejects(listenOnFreePort(new Hono(), '127.0.0.1', 80), /EACCES/);
 });
 
 test('dashboard access is limited to its configured local or proxy origin', async () => {
