@@ -114,7 +114,7 @@ export async function offerConnection(options: ConnectOptions): Promise<void> {
     return;
   }
 
-  say('Connect a coding agent, so it can search this project and share notes through nextdevtool?');
+  say('Connect a coding agent, so it can see what an edit reaches and check it through nextdevtool?');
   const width = Math.max(...installed.map(({ name }) => name.length));
   for (const [index, agent] of installed.entries()) say(`  ${index + 1}  ${agent.name.padEnd(width)}  ${agent.action}`);
   output.write('Type the numbers, such as 1 or 1 2, or press Enter to skip: ');

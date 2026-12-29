@@ -1,7 +1,7 @@
 import type { BindingRef } from './requestReach.js';
 import type { ScannedModule } from './sourceFacts.js';
 
-export const TEST_FILE = /(?:^|\/)__(?:tests|mocks)__\/|\.(?:test|spec|stories|story|cy)\.[cm]?[jt]sx?$/;
+export const TEST_FILE = /(?:^|\/)__(?:tests|mocks)__\/|\.(?:test|spec|e2e|stories|story|cy)\.[cm]?[jt]sx?$|^(?:playwright|cypress|e2e)\//;
 
 /**
  * Absolute paths of the modules that run as client code: those with

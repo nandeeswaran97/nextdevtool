@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { Hono } from 'hono';
 import { normalizePath } from '../analyzer/importResolver.js';
-import { chooseDisplayRoot, CodeTools, TOOLS } from '../mcp/codeTools.js';
+import { chooseDisplayRoot, CodeTools, INSTRUCTIONS, TOOLS } from '../mcp/codeTools.js';
 import { createResponder, failure, isObject, VERSION_KEY, type McpConnection } from '../mcp/protocol.js';
 import { keepHeapSmall } from '../search/memory.js';
 import { readBoundedText } from './security.js';
@@ -40,8 +40,8 @@ export function agentRoutes({ projectRoot, version, target }: AgentServerOptions
     name: 'nextdevtool',
     version,
     tools: TOOLS,
-    introduce: () => tools().introduce(),
-    callTool: (name, args, { id, client }) => tools().call(name, args, client, id),
+    instructions: INSTRUCTIONS,
+    callTool: (name, args, { id }) => tools().call(name, args, id),
   });
   const connections = new Map<string, McpConnection>();
 

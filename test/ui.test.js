@@ -101,7 +101,6 @@ test('the vite client is a Solid dashboard covering every panel', async () => {
       'packages',
       'env',
       'assets',
-      'memory',
       'live',
     ],
   );

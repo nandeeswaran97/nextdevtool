@@ -56,31 +56,14 @@ test('the dashboard answers agents at /mcp', async (t) => {
   const { origin } = await dashboard(t, await project(t));
   const opened = await post(origin, 'initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'one', version: '1' } });
   assert.equal(opened.body.result.serverInfo.name, 'nextdevtool');
-  // Nobody is sent to an empty memory.
-  assert.match(opened.body.result.instructions, /^This project has a memory[^.]*\. It is empty now, so do not call list_notes/);
-  const session = opened.headers.get('mcp-session-id');
-  assert.ok(session);
+  assert.match(opened.body.result.instructions, /Before you change a component[^.]*call impact/);
+  assert.ok(opened.headers.get('mcp-session-id'));
   assert.equal((await post(origin, '', {}, {}, JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }))).status, 202);
 
-  const listTools = async () => (await post(origin, 'tools/list')).body.result.tools;
-  const upfront = (list) => list.filter((tool) => tool._meta?.['anthropic/alwaysLoad']).map((tool) => tool.name);
-  const tools = await listTools();
-  assert.deepEqual(upfront(tools), ['change_impact']);
-  assert.match(tools.find((tool) => tool.name === 'list_notes').description, /There were none when you connected/);
+  const { tools } = (await post(origin, 'tools/list')).body.result;
+  assert.deepEqual(tools.filter((tool) => tool._meta?.['anthropic/alwaysLoad']).map((tool) => tool.name), ['impact', 'check']);
   assert.ok(tools.every((tool) => !('upfront' in tool)));
-  assert.match(textOf(await post(origin, 'tools/call', { name: 'search_code', arguments: { query: 'welcome' } })), /app\/page\.tsx:1 {2}text/);
-
-  // The dashboard shows the notes of agents, with the name each agent gave itself.
-  await post(origin, 'tools/call', { name: 'add_note', arguments: { text: 'Keep it short.', name: 'Home' } }, { 'mcp-session-id': session });
-  const { notes } = await (await fetch(`${origin}/api/notes`)).json();
-  assert.deepEqual(notes.map(({ text, author }) => [text, author]), [['Keep it short.', 'one']]);
-
-  // From the first note on, agents that connect are told to read it.
-  const later = await post(origin, 'initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'two', version: '1' } });
-  assert.match(later.body.result.instructions, /^This project has a memory[^]*change it, call list_notes/);
-  const toolsLater = await listTools();
-  assert.deepEqual(upfront(toolsLater), ['change_impact', 'list_notes']);
-  assert.match(toolsLater.find((tool) => tool.name === 'list_notes').description, /at the start of every task/);
+  assert.match(textOf(await post(origin, 'tools/call', { name: 'find', arguments: { name: 'Home' } })), /^Home {2}component {2}\S*app\/page\.tsx:1/);
 
   assert.equal((await fetch(`${origin}/mcp`)).status, 405);
   assert.equal((await post(origin, '', {}, {}, 'not json')).body.error.code, -32700);
@@ -90,10 +73,10 @@ test('the dashboard answers agents at /mcp', async (t) => {
 test('/mcp follows the header rules of the 2026-07-28 revision', async (t) => {
   const { origin } = await dashboard(t, await project(t));
   const call = (method, params, headers) => post(origin, method, { ...params, _meta: MODERN }, { 'mcp-protocol-version': '2026-07-28', 'mcp-method': method, ...headers });
-  const found = await call('tools/call', { name: 'search_code', arguments: { query: 'Home' } }, { 'mcp-name': 'search_code' });
+  const found = await call('tools/call', { name: 'find', arguments: { name: 'Home' } }, { 'mcp-name': 'find' });
   assert.equal(found.body.result.resultType, 'complete');
   assert.equal(found.headers.get('mcp-session-id'), null);
-  const wrong = await call('tools/call', { name: 'search_code', arguments: { query: 'Home' } }, { 'mcp-name': 'other' });
+  const wrong = await call('tools/call', { name: 'find', arguments: { name: 'Home' } }, { 'mcp-name': 'other' });
   assert.deepEqual([wrong.status, wrong.body.error.code], [400, -32020]);
   const missing = await call('nope');
   assert.deepEqual([missing.status, missing.body.error.code], [404, -32601]);
@@ -134,11 +117,11 @@ test('other websites cannot reach /mcp, and it is off behind a proxy', async (t)
 test('agents that share the dashboard keep their own checkpoints', async (t) => {
   const root = await project(t);
   const { origin } = await dashboard(t, root);
-  const check = async (session, args) => textOf(await post(origin, 'tools/call', { name: 'check_edit', arguments: args }, { 'mcp-session-id': session }));
+  const check = async (session, args) => textOf(await post(origin, 'tools/call', { name: 'check', arguments: args }, { 'mcp-session-id': session }));
   await check('a', { checkpoint: true });
   await writeFile(path.join(root, 'app/page.tsx'), 'export default function Home() { return <p>Changed text here</p>; }');
   await check('b', { checkpoint: true });
-  assert.match(await check('a', {}), /^Compared with the checkpoint[^]*Changed: app\/page\.tsx/);
+  assert.match(await check('a', {}), /Compared with the checkpoint[^]*: changed app\/page\.tsx/);
   assert.match(await check('b', {}), /^No scanned source file differs from the checkpoint/);
 });
 
@@ -155,22 +138,20 @@ test('nextdevtool mcp answers through a running dashboard, and by itself once th
   };
   const linked = make('1.0.0');
   await linked.tools.warmUp();
-  assert.match(await linked.tools.call('search_code', { query: 'welcome' }, 'agent one'), /app\/page\.tsx:1/);
-  await linked.tools.call('add_note', { text: 'Through the dashboard.' }, 'agent one');
-  await assert.rejects(linked.tools.call('search_code', {}, 'agent one'), /./);
+  assert.match(await linked.tools.call('find', { name: 'Home' }, 'agent one'), /app\/page\.tsx:1/);
+  await assert.rejects(linked.tools.call('find', {}, 'agent one'), /./);
   assert.equal(linked.scans(), 0);
-  assert.equal(JSON.parse(await readFile(path.join(root, '.nextdevtool/memory.json'), 'utf8')).notes[0].author, 'agent one');
 
   // Another version can have other tools, and another project other code.
   const older = make('0.9.0');
-  assert.match(await older.tools.call('search_code', { query: 'welcome' }), /app\/page\.tsx:1/);
+  assert.match(await older.tools.call('find', { name: 'Home' }), /app\/page\.tsx:1/);
   assert.equal(older.scans(), 1);
   const other = make('1.0.0', await project(t));
-  await other.tools.call('search_code', { query: 'welcome' });
+  await other.tools.call('find', { name: 'Home' });
   assert.equal(other.scans(), 1);
 
   await close();
-  assert.match(await linked.tools.call('list_notes', {}, 'agent one'), /Through the dashboard\./);
+  assert.match(await linked.tools.call('find', { name: 'Home' }, 'agent one'), /app\/page\.tsx:1/);
   assert.equal(linked.scans(), 1);
 });
 

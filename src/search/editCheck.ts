@@ -1,9 +1,11 @@
 import { createHash } from 'node:crypto';
+import { TEST_FILE } from '../analyzer/clientModules.js';
 import type { RouteInfo } from '../types.js';
 import { hashDeclarations } from './changedCode.js';
 import type { CodeIndex, IndexedFile } from './codeIndex.js';
-import { describeEndpointPlace, factLabel, functionName, handlerPlace, handlersFor } from './search.js';
-import { readRequestPath } from './urls.js';
+import { ownerOf } from './impact.js';
+import { describeEndpointPlace, factLabel, functionName, handlerPlace, handlersFor, type SymbolPlace } from './search.js';
+import { fitRoute, readRequestPath } from './urls.js';
 
 /** What `checkEdit` compares later. It holds plain values, because the index changes in place. */
 export interface Baseline {
@@ -14,22 +16,27 @@ export interface Baseline {
   sides: Map<string, IndexedFile['side']>;
   pages: Map<string, RouteInfo[]>;
   /** Methods by API path. */
-  handlers: Map<string, { place: string; methods: string[] }>;
-  /** Where each request is made, and the API paths that answer it. */
-  requests: Map<string, { place: string; paths: string[] }>;
+  handlers: Map<string, { place: string; file: string; methods: string[] }>;
+  /** Where each request to this app is made, and the API paths that answer it. */
+  requests: Map<string, { place: string; method?: string; paths: string[] }>;
   problems: Map<string, Problem>;
 }
 
-interface Problem { place: string; text: string }
+/** `place` is missing when the file is gone, or when the text names it. */
+interface Problem { place?: string; text: string }
 
 export interface EditCheck {
   changed: string[];
   added: string[];
   removed: string[];
-  warnings: Problem[];
+  problems: Problem[];
   notes: string[];
   /** Problems that were there before the edit. */
   older: number;
+  /** Code that sends requests to API routes that are gone. */
+  callers: SymbolPlace[];
+  /** Tests that do. */
+  tests: string[];
 }
 
 /** Set by Next.js or the host, and not secret. */
@@ -52,6 +59,7 @@ export function takeBaseline(index: CodeIndex): Baseline {
     const known = handlers.get(endpoint.path);
     handlers.set(endpoint.path, {
       place: known?.place ?? describeEndpointPlace(index, endpoint),
+      file: known?.file ?? index.shownPath(endpoint.file),
       methods: [...known?.methods ?? [], ...endpoint.methods],
     });
   }
@@ -59,8 +67,10 @@ export function takeBaseline(index: CodeIndex): Baseline {
   for (const file of files) {
     for (const site of file.facts) {
       if (site.kind !== 'fetch' || !site.url || site.forwards) continue;
-      const paths = handlersFor(index, readRequestPath(site.url, index.snapshot.nextConfig?.basePath)).map((endpoint) => endpoint.path);
-      if (paths.length) requests.set(`${file.path}\0${factLabel(site)}`, { place: `${file.path}:${file.lineAt(site.start)}`, paths });
+      const request = readRequestPath(site.url, index.snapshot.nextConfig?.basePath);
+      if (!request || request.host) continue;
+      const paths = handlersFor(index, request).map((endpoint) => endpoint.path);
+      requests.set(`${file.path}\0${factLabel(site)}`, { place: `${file.path}:${file.lineAt(site.start)}`, paths, ...(site.method ? { method: site.method } : {}) });
     }
   }
   return {
@@ -84,7 +94,7 @@ export function checkEdit(index: CodeIndex, before: Baseline, skip: ReadonlySet<
     now.sources.delete(file);
     for (const key of now.problems.keys()) if (key.startsWith(`${file}\0`)) now.problems.delete(key);
   }
-  const result: EditCheck = { changed: [], added: [], removed: [], warnings: [], notes: [], older: 0 };
+  const result: EditCheck = { changed: [], added: [], removed: [], problems: [], notes: [], older: 0, callers: [], tests: [] };
   for (const [file, source] of now.sources) {
     const old = before.sources.get(file);
     if (old === undefined) result.added.push(file);
@@ -96,17 +106,22 @@ export function checkEdit(index: CodeIndex, before: Baseline, skip: ReadonlySet<
   const unsure = new Set(broken.flatMap((file) => index.routesOf(file.absolutePath)));
   const unread = (place: string) => broken.some((file) => place.startsWith(`${file.path}:`));
   const handlersUnknown = broken.some((file) => API_FILE.test(file.appPath));
-  const shown = (route: RouteInfo) => index.byAppPath(route.file)?.path ?? route.file;
+  const shown = (route: RouteInfo) => index.shownPath(route.file);
+  /** Requests that an API route which is gone explains, so they are no problem of their own. */
+  const explained = new Set<string>();
+  const sameCode = (old: string, current: string) => {
+    if (before.sources.get(old) === now.sources.get(current)) return true;
+    const [a, b] = [before.declarations.get(old), now.declarations.get(current)];
+    return Boolean(a && b && a.size > 1 && a.size === b.size && [...a].every(([name, value]) => b.get(name) === value));
+  };
 
-  for (const [key, problem] of now.problems) {
-    if (before.problems.has(key)) result.older += 1;
-    else if (handlersUnknown && key.includes('\0request ')) continue;
-    else result.warnings.push(problem);
-  }
   for (const [url, routes] of before.pages) {
     const current = now.pages.get(url);
     if (!current) {
-      result.warnings.push({ place: shown(routes[0]!), text: `page ${url} is gone` });
+      const files = routes.map(shown);
+      const moved = [...now.pages].find(([path, list]) => !before.pages.has(path) && list.some((route) => files.some((file) => sameCode(file, shown(route)))));
+      const links = linksTo(index, url);
+      result.problems.push({ text: `page ${url} is gone${links.length ? `, but ${listed(links)} still ${links.length === 1 ? 'points' : 'point'} to it` : ''}.${moved ? `\nThe new page ${moved[0]} has the same code.` : ''}` });
       continue;
     }
     for (const route of current) {
@@ -117,23 +132,37 @@ export function checkEdit(index: CodeIndex, before: Baseline, skip: ReadonlySet<
       const reason = route.dataFetching?.reason ?? route.dataFetching?.sources.filter((source) => !old?.dataFetching?.sources.includes(source)).join(', ');
       const cached = (mode: string) => mode === 'static' || mode === 'isr';
       if (cached(from) && !cached(to)) {
-        result.warnings.push({ place: shown(route), text: `page ${url} was ${from} and now renders on each request${reason ? `\n    ${reason}` : ''}` });
+        result.problems.push({ place: shown(route), text: `page ${url} was ${from} and now renders on each request${reason ? `\n${reason}` : ''}` });
       } else result.notes.push(`page ${url} was ${from} and is now ${to}`);
     }
   }
-  for (const [url, { place, methods }] of before.handlers) {
+  for (const [url, { place, file, methods }] of before.handlers) {
     const current = now.handlers.get(url);
     if (unread(current?.place ?? place)) continue;
     if (!current) {
+      const callers = [...now.requests].filter(([key]) => before.requests.get(key)?.paths.includes(url)).map(([, request]) => request);
+      for (const { place: caller } of callers) {
+        explained.add(caller);
+        const file = [...index.files.values()].find((item) => caller.startsWith(`${item.path}:`));
+        const owner = file && placeAround(file, caller);
+        if (file && TEST_FILE.test(file.appPath)) result.tests.push(file.path);
+        else if (owner) result.callers.push(owner);
+      }
+      const moved = [...now.handlers].find(([path, item]) => !before.handlers.has(path) && sameCode(file, item.file));
       // Another route such as /api/tags/[id] may answer these requests now, which is rarely what they need.
-      const callers = [...now.requests].filter(([key]) => before.requests.get(key)?.paths.includes(url)).map(([, request]) => request.place);
-      const listed = `${callers.slice(0, 5).join(', ')}${callers.length > 5 ? ` and ${callers.length - 5} more` : ''}`;
-      result.warnings.push({ place, text: `API route ${url} is gone${callers.length ? `\n    still requested from ${listed}` : ''}` });
+      const reached = [...new Set(callers.flatMap((request) => request.paths))];
+      const sends = callers.length === 1 ? `${callers[0]!.place} still sends ${callers[0]!.method ?? 'a request'} to it` : `${listed(callers.map((request) => request.place))} still send requests to it`;
+      result.problems.push({ text: `API route ${url} is gone${callers.length ? `, but ${sends}` : ''}.${moved ? `\nThe new route ${moved[0]} has the same handlers.` : ''}${reached.length ? `\n${reached.join(', ')} answers now.` : ''}` });
     }
     else if (current.methods.length) {
       const lost = methods.filter((method) => !current.methods.includes(method));
-      if (lost.length) result.warnings.push({ place: current.place, text: `API route ${url} no longer handles ${lost.join(', ')}` });
+      if (lost.length) result.problems.push({ place: current.place, text: `API route ${url} no longer handles ${lost.join(', ')}` });
     }
+  }
+  for (const [key, problem] of now.problems) {
+    if (before.problems.has(key)) result.older += 1;
+    else if (key.includes('\0request ') && (handlersUnknown || explained.has(problem.place!))) continue;
+    else result.problems.push(problem);
   }
   for (const [url, routes] of now.pages) if (!before.pages.has(url)) result.notes.push(`new page ${url}${routes[0]!.dataFetching ? `, ${routes[0]!.dataFetching.renderMode}` : ''}`);
   for (const url of now.handlers.keys()) if (!before.handlers.has(url)) result.notes.push(`new API route ${url}`);
@@ -142,6 +171,32 @@ export function checkEdit(index: CodeIndex, before: Baseline, skip: ReadonlySet<
     if (old && old !== side && (!broken.length || result.changed.includes(file))) result.notes.push(`${file} now runs ${side === 'client' ? 'in the browser' : 'on the server'}`);
   }
   return result;
+}
+
+function listed(places: readonly string[]): string {
+  return `${places.slice(0, 5).join(', ')}${places.length > 5 ? ` and ${places.length - 5} more` : ''}`;
+}
+
+/** The declaration around a `file:line`. */
+function placeAround(file: IndexedFile, place: string): SymbolPlace | undefined {
+  const line = Number(/\d+$/.exec(place)?.[0]);
+  const token = file.tokens.find((item) => file.lineAt(item.start) === line);
+  const definition = token && ownerOf(file)(token.start);
+  return definition && { file, definition };
+}
+
+/** Strings that still hold the path of a page that is gone, such as the `href` of a link. */
+function linksTo(index: CodeIndex, url: string): string[] {
+  const pages = index.snapshot.routes.filter((route) => route.kind === 'page');
+  const found: string[] = [];
+  for (const file of index.files.values()) {
+    for (const token of file.tokens) {
+      if (token.role !== 'string' || !token.name.startsWith('/') || token.name === '/') continue;
+      const segments = readRequestPath(token.name)?.segments;
+      if (segments && fitRoute(url, segments) !== undefined && !pages.some((page) => fitRoute(page.path, segments) !== undefined)) found.push(`${file.path}:${file.lineAt(token.start)}`);
+    }
+  }
+  return [...new Set(found)];
 }
 
 /** Problems in one file, with a key that stays the same when lines move. */

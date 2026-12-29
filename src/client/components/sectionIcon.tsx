@@ -15,7 +15,6 @@ const PATHS: Record<SectionId, string> = {
   packages: 'M3 7l9-4 9 4-9 4zM3 7v10l9 4 9-4V7M12 11v10',
   env: 'M8 14a4 4 0 1 1 0-8 4 4 0 0 1 0 8zM11.5 12H20M16 12v3M13.5 12v2',
   assets: 'M4 5h16v14H4zM8.5 10a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3zM4 16l5-4 4 3 3-2 4 3',
-  memory: 'M6 4h12v16l-6-4-6 4zM9.5 8h5M9.5 11.5h5',
   live: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 12m-2 0a2 2 0 1 0 4 0a2 2 0 1 0-4 0',
 };
 

@@ -37,7 +37,7 @@ try {
   run('git init -q', root);
   run('git add .', root);
   run('git -c user.name=t -c user.email=t@example.com -c commit.gpgsign=false commit -qm first', root);
-  const request = { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'check_edit', arguments: {} } };
+  const request = { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'check', arguments: {} } };
   const answer = JSON.parse(execSync('npx --no-install nextdevtool mcp', { cwd: root, encoding: 'utf8', input: `${JSON.stringify(request)}\n`, stdio: ['pipe', 'pipe', 'inherit'] }));
   assert.match(answer.result.content[0].text, /^No scanned source file differs from the last commit/);
   console.log(`nextdevtool ${version} installed and scanned a project on ${process.platform}`);

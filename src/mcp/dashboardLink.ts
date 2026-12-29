@@ -47,20 +47,20 @@ export class SharedTools {
     if (!await this.link(await this.tools.directoryOf(undefined))) await this.tools.warmUp();
   }
 
-  async call(name: string, args: Record<string, unknown>, client?: string): Promise<string> {
+  async call(name: string, args: Record<string, unknown>): Promise<string> {
     const { app, ...rest } = args;
     // A wrong `app` gets its message from the tools themselves.
     const directory = app === undefined || typeof app === 'string' ? await this.tools.directoryOf(app).catch(() => undefined) : undefined;
     const origin = directory && await this.link(directory);
     if (origin) {
-      const answer = await this.ask(origin, name, rest, client);
+      const answer = await this.ask(origin, name, rest);
       if (answer) {
         if (answer.isError) throw new Error(answer.text);
         return answer.text;
       }
       this.own.add(directory);
     }
-    return this.tools.call(name, args, client);
+    return this.tools.call(name, args);
   }
 
   private async link(directory: string): Promise<string | undefined> {
@@ -77,7 +77,7 @@ export class SharedTools {
   }
 
   /** Undefined when the dashboard was closed or does not answer as expected. */
-  private async ask(origin: string, name: string, args: Record<string, unknown>, client: string | undefined): Promise<{ text: string; isError: boolean } | undefined> {
+  private async ask(origin: string, name: string, args: Record<string, unknown>): Promise<{ text: string; isError: boolean } | undefined> {
     try {
       this.next += 1;
       const response = await fetch(`${origin}/mcp`, {
@@ -85,7 +85,7 @@ export class SharedTools {
         headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', 'mcp-session-id': this.session },
         body: JSON.stringify({
           jsonrpc: '2.0', id: this.next, method: 'tools/call',
-          params: { name, arguments: args, ...(client ? { _meta: { 'io.modelcontextprotocol/clientInfo': { name: client } } } : {}) },
+          params: { name, arguments: args },
         }),
       });
       const message: unknown = response.ok ? await response.json() : undefined;

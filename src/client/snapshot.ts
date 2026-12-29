@@ -11,7 +11,6 @@ export function createProjectSnapshot() {
   const [loading, setLoading] = createSignal(true);
   const [error, setError] = createSignal<string | null>(null);
   const [live, setLive] = createSignal<LiveMcpSnapshot | null>(null);
-  const [notesRevision, setNotesRevision] = createSignal(0);
   const [logs, setLogs] = createSignal<string[]>([]);
 
   onMount(() => {
@@ -74,10 +73,6 @@ export function createProjectSnapshot() {
         }
       });
 
-      source.addEventListener('notes', () => {
-        if (!cancelled) setNotesRevision((value) => value + 1);
-      });
-
       source.addEventListener('mcp', (event) => {
         if (cancelled) return;
         try {
@@ -127,5 +122,5 @@ export function createProjectSnapshot() {
     });
   });
 
-  return { snapshot, loading, error, live, logs, notesRevision };
+  return { snapshot, loading, error, live, logs };
 }

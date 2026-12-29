@@ -1,31 +1,36 @@
 import { constants } from 'node:fs';
 import { open, realpath } from 'node:fs/promises';
 import path from 'node:path';
-import type { CodeIndex } from '../search/codeIndex.js';
+import type { CodeIndex, IndexedFile } from '../search/codeIndex.js';
+import { changedFiles } from '../search/gitBaseline.js';
+import { findImpact, ownerOf } from '../search/impact.js';
 import { createMcpClient, readCompilationIssues, readLiveErrors, readLogFilePath, type NextMcpClient } from '../server/mcpClient.js';
 import { projectLogPath } from '../server/liveFeed.js';
 import { DEFAULT_PROBE_PORTS, resolveDevServerTarget, runningDevPort } from '../server/resolveTarget.js';
+import { count, lineStart, some } from './format.js';
 
 const MAX_ROWS = 25;
 const MAX_MESSAGE = 600;
+/** Error lines of the log that are shown when no log lines were asked for. */
+const MAX_LOG_ERRORS = 5;
 const MAX_LOG_BYTES = 256 * 1024;
 const QUICK_MS = 5_000;
 /** Next.js builds the module graph of every route for this, which takes a while the first time. */
 const COMPILE_MS = 25_000;
 
-export interface DevServerArguments { logs?: number; query?: string }
+export interface ErrorsArguments { logs?: number; query?: string }
 
 interface Found { url: string; client: NextMcpClient; other?: string }
 
-/** What the running Next.js dev server knows: compile problems, errors in open pages, and its log. */
-export async function devServerReport(index: CodeIndex, target: string | undefined, { logs = 20, query }: DevServerArguments): Promise<string> {
+/** What the running Next.js dev server knows: compile errors, errors in open pages, and its log. */
+export async function errorsAnswer(index: CodeIndex, target: string | undefined, { logs, query }: ErrorsArguments): Promise<string> {
   const distDir = index.snapshot.nextConfig?.distDir ?? '.next';
   const { found, others } = await findServer(index.projectRoot, distDir, target);
   if (!found) {
     return [
       target ? `No Next.js dev server with an MCP endpoint answers at ${target}.` : 'No running Next.js dev server of this app was found on ports 3000 to 3010, or on the port that Next.js notes in its build folder.',
       ...others.map((item) => `The server at ${item.url} runs another project: ${item.other}.`),
-      'This tool needs Next.js 16 or later and a running "next dev". Another port can be set by starting this server with --target http://localhost:<port>. The other tools work without a dev server.',
+      'This tool needs Next.js 16 or later and a running "next dev". Another port can be set by starting this server with --target http://localhost:<port>. The other tools work without one.',
     ].join('\n');
   }
 
@@ -38,32 +43,39 @@ export async function devServerReport(index: CodeIndex, target: string | undefin
       return { failed: error instanceof Error ? error.name === 'TimeoutError' ? 'no answer in time' : error.message.split('\n')[0]! : String(error) };
     }
   };
-  const [errors, compile, log] = await Promise.all([
+  const [errors, compile, log, edited] = await Promise.all([
     ask(client, 'get_errors', (payload) => ({ ...readLiveErrors(payload), frames: readFrames(payload) })),
     ask(slow, 'get_compilation_issues', readCompilationIssues),
-    logs ? ask(client, 'get_logs', readLogFilePath) : undefined,
+    logs === 0 ? undefined : ask(client, 'get_logs', readLogFilePath),
+    changedFiles(index.workspaceRoot, 'HEAD').then((files) => new Set(files), () => undefined),
   ]);
 
   const lines = [`Dev server at ${url}${found.other ? `\n! It runs another project: ${found.other}` : ''}`];
+  const none: string[] = [];
+  const unknown: string[] = [];
   const section = (title: string, rows: string[]) => {
-    lines.push('', `${title}: ${rows.length}`, ...rows.slice(0, MAX_ROWS), ...(rows.length > MAX_ROWS ? [`${rows.length - MAX_ROWS} more are not shown.`] : []));
+    if (!rows.length) none.push(title.toLowerCase());
+    else lines.push('', `${title}: ${rows.length}`, ...rows.slice(0, MAX_ROWS), ...(rows.length > MAX_ROWS ? [`${rows.length - MAX_ROWS} more are not shown.`] : []));
   };
-  const place = (file: string, line?: number) => `${shownPath(index, file)}${line === undefined ? '' : `:${line}`}`;
+  const place = (file: string, line?: number) => `${scannedFile(index, file)?.path ?? plainPath(file)}${line === undefined ? '' : `:${line}`}`;
 
-  if ('failed' in compile) lines.push('', `Compile problems: not known (${compile.failed}). Next.js reports them only with Turbopack.`);
-  else if (!compile.value) lines.push('', 'Compile problems: not known. Next.js reports them only with Turbopack.');
+  if ('failed' in compile) unknown.push(`Compile errors are not known (${compile.failed}). Next.js reports them only with Turbopack.`);
+  else if (!compile.value) unknown.push('Compile errors are not known. Next.js reports them only with Turbopack.');
   else {
-    section('Compile problems in all routes', compile.value.map((issue) =>
+    section('Compile errors', compile.value.map((issue) =>
       `${issue.filePath ? `${place(issue.filePath, issue.line)}  ` : ''}${issue.severity} ${short(issue.title.replaceAll('**', ''))}${issue.description ? `\n    ${short(issue.description)}` : ''}`));
   }
-  if ('failed' in errors) lines.push('', `Errors in open pages: not known (${errors.failed}).`);
+  if ('failed' in errors) unknown.push(`Errors in open pages are not known (${errors.failed}).`);
   else {
     const { value } = errors;
-    if (value.notice) lines.push('', 'Errors in open pages: not known, because no page of the app is open in a browser.');
+    if (value.notice) unknown.push('Errors in open pages are not known, because no page of the app is open in a browser.');
     if (!value.notice || value.errors.length) {
       section('Errors in open pages', value.errors.map((error) => {
         const frame = value.frames.get(error.message);
-        return `${error.url ?? error.source}  ${error.name ? `${error.name}: ` : ''}${short(error.message)}${frame ? `\n    at ${frame.method} ${place(frame.file, frame.line)}` : ''}`;
+        return [
+          `${error.url ?? error.source}  ${error.name ? `${error.name}: ` : ''}${short(error.message)}`,
+          ...(frame ? [`    at ${frame.method} ${place(frame.file, frame.line)}`, ...describeSource(index, frame, error.url, edited)] : []),
+        ].join('\n');
       }));
     }
   }
@@ -72,10 +84,16 @@ export async function devServerReport(index: CodeIndex, target: string | undefin
     const real = 'value' in log && log.value ? await realpath(log.value).catch(() => null) : null;
     const file = await projectLogPath(index.projectRoot, distDir, real);
     const rows = file ? await readLog(file, query).catch(() => undefined) : undefined;
-    if (!rows) lines.push('', 'Log: not available.');
-    else if (!rows.length) lines.push('', query ? `Log: no recent line contains "${query}".` : 'Log: empty.');
-    else lines.push('', `Log${query ? ` lines with "${query}"` : ''}, last ${Math.min(logs, rows.length)} of ${rows.length} recent, oldest first`, ...rows.slice(-logs));
+    if (!rows) unknown.push('The log is not available.');
+    else if (logs === undefined && !query) {
+      const failed = rows.filter((row) => /^\S+ \S+ ERROR\b|⨯/.test(row));
+      if (failed.length) lines.push('', `Errors in the log, last ${Math.min(MAX_LOG_ERRORS, failed.length)} of ${failed.length} recent, oldest first. Some may be fixed by now.`, ...failed.slice(-MAX_LOG_ERRORS));
+      else none.push('errors in the log');
+    } else if (!rows.length) lines.push('', query ? `Log: no recent line contains "${query}".` : 'Log: empty.');
+    else lines.push('', `Log${query ? ` lines with "${query}"` : ''}, last ${Math.min(logs ?? 20, rows.length)} of ${rows.length} recent, oldest first`, ...rows.slice(-(logs ?? 20)));
   }
+  if (none.length) lines.push('', `None: ${none.join(', ')}.`);
+  if (unknown.length) lines.push('', ...unknown);
   return lines.join('\n');
 }
 
@@ -132,14 +150,32 @@ function readFrames(payload: unknown): Map<string, Frame> {
   return frames;
 }
 
-/** Next.js writes `[project]/app/page.tsx` or a path from the app folder. Show it like every other tool does. */
-function shownPath(index: CodeIndex, file: string): string {
-  const plain = file.replace(/^\[project\]\//, '').replace(/^file:\/\//, '').replace(/^\.\//, '');
-  for (const root of [index.projectRoot, index.workspaceRoot]) {
-    const known = index.files.get(path.resolve(root, plain));
-    if (known) return known.path;
+/** The other pages that use the code an error comes from, and whether its file was edited. */
+function describeSource(index: CodeIndex, frame: Frame, url: string | undefined, edited: ReadonlySet<string> | undefined): string[] {
+  const file = scannedFile(index, frame.file);
+  if (!file) return [];
+  const lines: string[] = [];
+  const start = frame.line === undefined ? undefined : lineStart(file, frame.line);
+  // The end of the line, because a declaration can start in the middle of it.
+  const definition = start === undefined ? undefined : ownerOf(file)(start) ?? ownerOf(file)(Math.max(start, file.source.indexOf('\n', start) - 1));
+  if (definition) {
+    const here = url?.replace(/^https?:\/\/[^/]+/, '').replace(/[?#].*$/, '') || undefined;
+    const pages = [...new Set(findImpact(index, [{ file, definition }]).pages.map(({ route }) => route.path))].filter((route) => route !== here);
+    if (pages.length) lines.push(`    ${here ? 'Also used by' : 'Used by'}: ${some(pages, 8)}${pages.length > 8 ? ` (${count(pages.length, 'page')})` : ''}`);
   }
-  return plain;
+  if (edited) lines.push(`    ${edited.has(file.absolutePath) ? 'This file was edited since the last commit.' : 'This file was not edited since the last commit.'}`);
+  return lines;
+}
+
+/** Next.js writes `[project]/app/page.tsx` or a path from the app folder. */
+const plainPath = (file: string) => file.replace(/^\[project\]\//, '').replace(/^file:\/\//, '').replace(/^\.\//, '');
+
+function scannedFile(index: CodeIndex, file: string): IndexedFile | undefined {
+  for (const root of [index.projectRoot, index.workspaceRoot]) {
+    const known = index.files.get(path.resolve(root, plainPath(file)));
+    if (known) return known;
+  }
+  return undefined;
 }
 
 async function readLog(file: string, query: string | undefined): Promise<string[]> {

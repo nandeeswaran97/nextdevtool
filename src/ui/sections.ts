@@ -16,7 +16,6 @@ export const DASHBOARD_SECTIONS = [
   { id: 'packages', label: 'Packages' },
   { id: 'env', label: 'Env' },
   { id: 'assets', label: 'Assets' },
-  { id: 'memory', label: 'Agent memory' },
   { id: 'live', label: 'Live' },
 ] as const;
 
@@ -26,7 +25,6 @@ export type SectionId = (typeof DASHBOARD_SECTIONS)[number]['id'];
 export function sectionCount(snapshot: ProjectSnapshot, id: SectionId, live: LiveMcpSnapshot | null = null): number | undefined {
   switch (id) {
     case 'overview':
-    case 'memory':
       return undefined;
     case 'routes':
       return snapshot.routes.length;
