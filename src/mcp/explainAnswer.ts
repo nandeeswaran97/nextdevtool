@@ -85,7 +85,8 @@ export function explainAnswer(index: CodeIndex, { route }: { route: string }): s
 
 const isProcedureHook = (own: RouteUse, site: FactSite) => own.procedures.some(({ call }) => call.name === site.name);
 
-function isSharedPart(index: CodeIndex, place: RouteUse['components'][number]): boolean {
+/** A building block such as a button, which says little about one page. */
+export function isSharedPart(index: CodeIndex, place: RouteUse['components'][number]): boolean {
   return UI_FOLDER.test(place.file.appPath) || countUsingFiles(index, keyOf(originOf(place))) >= SHARED_FROM;
 }
 

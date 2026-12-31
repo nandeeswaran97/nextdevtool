@@ -22,7 +22,7 @@ export interface Token {
   name: string;
   start: number;
   scope?: CodeScope;
-  /** `<Card>`, `call`, `prop` and similar. */
+  /** `<Card>`, `call`, `prop` and similar. For a string, where it is written, such as `t(` or `title=`. */
   detail?: string;
   /**
    * `module` refers to a top-level or imported name, `member` follows a dot or names
@@ -193,6 +193,8 @@ interface Position {
   inType: boolean;
   /** Dotted name of the class, object or function around this place. */
   container?: string;
+  /** Where the value at this place goes: `t(` into a call, `title=` into an attribute, `label:` into a property, `==` into a comparison. */
+  slot?: string;
   /** What `this` is, inside a class or an object. */
   self?: string;
 }
@@ -209,6 +211,44 @@ const PROCEDURE_CALL = /^(?:use(?:Suspense|Prefetch)?(?:Infinite)?Query|useMutat
 const CALLER_NAME = /trpc|caller|^(?:api|client|server|t|q)$/i;
 /** Requests of Playwright tests, as in `page.request.get('/api/users')`. */
 const TEST_REQUEST = /(?:^|\.)request\.(get|post|put|patch|delete|head|fetch)$/;
+
+/** Nodes that hand on one of the values in them. */
+const PASSES_VALUE = new Set(['Literal', 'TemplateLiteral', 'ConditionalExpression', 'LogicalExpression', 'ArrayExpression', 'ParenthesizedExpression',
+  'TSAsExpression', 'TSSatisfiesExpression', 'TSNonNullExpression', 'JSXExpressionContainer']);
+/** Elements that mark up a part of a sentence. */
+const INLINE_ELEMENT = /^(?:a|abbr|b|br|code|em|i|kbd|mark|s|small|span|strong|sub|sup|u|wbr|Link|NextLink)$/;
+const ENTITIES: Record<string, string> = {
+  amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', copy: '©', reg: '®', trade: '™', hellip: '…', mdash: '—', ndash: '–',
+  lsquo: '‘', rsquo: '’', ldquo: '“', rdquo: '”', laquo: '«', raquo: '»', middot: '·', bull: '•', times: '×', rarr: '→', larr: '←',
+};
+
+export function decodeEntities(text: string): string {
+  return text.replace(/&(?:#x([\da-f]{1,6})|#(\d{1,7})|(\w+));/gi, (all, hex?: string, decimal?: string, name?: string) => {
+    if (name) return ENTITIES[name] ?? all;
+    const code = hex ? parseInt(hex, 16) : Number(decimal);
+    return code <= 0x10ffff ? String.fromCodePoint(code) : all;
+  });
+}
+
+/** The sentence that JSX children show, with `{}` for each value or component in it. Undefined when no text is written there. */
+function writtenText(nodes: readonly AstNode[]): string | undefined {
+  let written = false;
+  const parts = nodes.map((node): string => {
+    if (node.type === 'JSXText') {
+      const text = decodeEntities(typeof node.value === 'string' ? node.value : '');
+      if (text.trim()) written = true;
+      return text;
+    }
+    if (node.type === 'JSXExpressionContainer') {
+      const expression = child(node, 'expression');
+      return expression?.type === 'JSXEmptyExpression' ? '' : stringValue(unwrap(expression)) ?? '{}';
+    }
+    const name = node.type === 'JSXElement' ? dottedName(child(child(node, 'openingElement'), 'name')) : undefined;
+    if (!name || !INLINE_ELEMENT.test(name)) return '{}';
+    return writtenText(children(node, 'children')) ?? (children(node, 'children').length ? '{}' : ' ');
+  });
+  return written ? parts.join('').replace(/\s+/g, ' ').trim() : undefined;
+}
 
 function isNode(value: unknown): value is AstNode {
   return Boolean(value) && typeof value === 'object' && typeof (value as AstNode).type === 'string';
@@ -568,7 +608,25 @@ export function indexFile(source: string, result: ParseResult, facts: SourceFact
   };
 
   const string = (node: AstNode, value: string, at: Position) => {
-    if (value) tokens.push({ role: 'string', name: value, start: node.start, ...(at.scope ? { scope: at.scope } : {}) });
+    const slot = at.inType ? 'type' : at.slot;
+    if (value) tokens.push({ role: 'string', name: value, start: node.start, ...(slot ? { detail: slot } : {}), ...(at.scope ? { scope: at.scope } : {}) });
+  };
+
+  /** Text between tags. It starts at its first letter. */
+  const markupText = (nodes: readonly AstNode[], at: Position) => {
+    const text = writtenText(nodes);
+    const first = nodes.find((node) => node.type === 'JSXText' && source.slice(node.start, node.end).trim());
+    if (!text || !first) return;
+    const start = first.start + source.slice(first.start, first.end).search(/\S/);
+    tokens.push({ role: 'string', name: text, start, detail: 'text', ...(at.scope ? { scope: at.scope } : {}) });
+  };
+
+  const into = (at: Position, slot: string | undefined): Position => {
+    if (at.slot === slot) return at;
+    const next = { ...at };
+    if (slot === undefined) delete next.slot;
+    else next.slot = slot;
+    return next;
   };
 
   const define = (kind: DefinitionKind, id: AstNode, whole: AstNode, at: Position, extra: Partial<Definition> = {}) => {
@@ -887,8 +945,9 @@ export function indexFile(source: string, result: ParseResult, facts: SourceFact
     }
   };
 
-  const walk = (node: AstNode | undefined, at: Position, parent?: AstNode): void => {
+  const walk = (node: AstNode | undefined, from: Position, parent?: AstNode): void => {
     if (!node) return;
+    const at = from.slot === undefined || PASSES_VALUE.has(node.type) ? from : into(from, undefined);
     if (node.type === 'MemberExpression' && at.scope) {
       // An env read is placed at the variable's name.
       for (const site of factsAt.get(child(node, 'property')?.start ?? -1) ?? []) if (site.kind === 'env') site.scope ??= at.scope;
@@ -1020,7 +1079,7 @@ export function indexFile(source: string, result: ParseResult, facts: SourceFact
         const pattern = parent?.type === 'ObjectPattern';
         if (node.computed === true) walk(key, at);
         else if (key && name && node.shorthand !== true) member(key, at, 'property');
-        else if (key && stringValue(key) !== undefined) string(key, stringValue(key)!, at);
+        else if (key && stringValue(key) !== undefined) string(key, stringValue(key)!, into(at, 'key'));
         const fn = pattern ? undefined : functionBehind(value);
         if (fn && key && name && node.shorthand !== true) {
           define('method', key, node, at, { member: true });
@@ -1028,7 +1087,7 @@ export function indexFile(source: string, result: ParseResult, facts: SourceFact
           else walkNamedCall(value, fn, name, at);
           return;
         }
-        walk(value, !pattern && name && unwrap(value)?.type === 'ObjectExpression' && at.container ? { ...at, container: `${at.container}.${name}`, self: `${at.container}.${name}` } : at, node);
+        walk(value, !pattern && name && unwrap(value)?.type === 'ObjectExpression' && at.container ? { ...at, container: `${at.container}.${name}`, self: `${at.container}.${name}` } : pattern ? at : into(at, `${name ?? stringValue(key) ?? ''}:`), node);
         return;
       }
       case 'MethodDefinition':
@@ -1083,7 +1142,8 @@ export function indexFile(source: string, result: ParseResult, facts: SourceFact
         const inside: Position = name
           ? { ...at, scope: { kind: 'call', name, start: node.start, end: node.end, ...(at.scope ? { parent: at.scope } : {}) } }
           : at;
-        for (const item of args) walk(item, inside, node);
+        const called = args.length ? dottedName(callee) : undefined;
+        for (const item of args) walk(item, called ? into(inside, `${called}(`) : inside, node);
         return;
       }
       case 'JSXElement': {
@@ -1097,10 +1157,12 @@ export function indexFile(source: string, result: ParseResult, facts: SourceFact
           : at.scope;
         const inside: Position = { ...at, ...(scope ? { scope } : {}) };
         walkList(children(opening, 'attributes'), inside);
+        markupText(children(node, 'children'), inside);
         walkList(children(node, 'children'), inside);
         return;
       }
       case 'JSXFragment':
+        markupText(children(node, 'children'), at);
         walkList(children(node, 'children'), at);
         return;
       case 'JSXSpreadAttribute':
@@ -1114,9 +1176,24 @@ export function indexFile(source: string, result: ParseResult, facts: SourceFact
         const value = child(node, 'value');
         const content = value?.type === 'JSXExpressionContainer' ? child(value, 'expression') : value;
         if (name && functionBehind(content) === unwrap(content) && content) walkFunction(unwrap(content)!, at);
-        else walk(content, at);
+        else walk(content, name ? into(at, `${name}=`) : at);
         return;
       }
+      case 'BinaryExpression': {
+        const inside = typeof node.operator === 'string' && /^[=!]==?$/.test(node.operator) ? into(at, '==') : at;
+        walk(child(node, 'left'), inside, node);
+        walk(child(node, 'right'), inside, node);
+        return;
+      }
+      case 'ConditionalExpression':
+        walk(child(node, 'test'), into(at, undefined), node);
+        walk(child(node, 'consequent'), at, node);
+        walk(child(node, 'alternate'), at, node);
+        return;
+      case 'SwitchCase':
+        walk(child(node, 'test'), into(at, '=='), node);
+        walkList(children(node, 'consequent'), at);
+        return;
       case 'Literal': {
         const value = stringValue(node);
         if (value !== undefined) string(node, value, at);

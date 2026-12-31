@@ -32,6 +32,8 @@ try {
   );
   assert.deepEqual(snapshot.envVariables.map((read) => [read.file, read.side]), [['components/Item.tsx', 'client']]);
 
+  assert.match(run('npx --no-install nextdevtool map', root), /\n- \/shop {2}static {2}app\/shop\/page\.tsx {2}Menu\n/);
+
   // The check against git runs in a process of its own, which has to be found in the installed package.
   await writeFile(path.join(root, '.gitignore'), 'node_modules\n*.tgz\n');
   run('git init -q', root);

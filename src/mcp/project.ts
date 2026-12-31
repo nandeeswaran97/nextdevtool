@@ -17,6 +17,8 @@ interface Checkpoint {
 
 export interface Project {
   index: CodeIndex;
+  /** Folders that can hold the translation files of the app. */
+  textFolders: string[];
   /** State from when the app was first scanned, which `check` can compare with. */
   first?: Checkpoint;
   /** States set by the agents, by session. */

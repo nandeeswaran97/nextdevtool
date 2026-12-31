@@ -1,7 +1,9 @@
+import path from 'node:path';
 import { discoverWorkspace, selectWorkspaceApp, type Workspace, type WorkspacePackage } from '../analyzer/workspace.js';
 import { CodeIndex } from '../search/codeIndex.js';
 import { takeBaseline } from '../search/editCheck.js';
 import { SearchError } from '../search/search.js';
+import { browserAnswer, type BrowserArguments } from './browserAnswer.js';
 import { checkAnswer, type CheckArguments } from './checkAnswer.js';
 import { errorsAnswer, type ErrorsArguments } from './errorsAnswer.js';
 import { explainAnswer } from './explainAnswer.js';
@@ -58,6 +60,7 @@ export class CodeTools {
       case 'list_routes': return routesAnswer(index, args as RoutesArguments);
       case 'explain': return explainAnswer(index, args as { route: string });
       case 'find': return findAnswer(index, args as unknown as FindArguments);
+      case 'in_browser': return browserAnswer(index, project.textFolders, args as BrowserArguments);
       default: return errorsAnswer(index, this.options.target, args as ErrorsArguments);
     }
   }
@@ -84,11 +87,17 @@ export class CodeTools {
     const { directory } = chooseApp(workspace, this.options.directory, selector);
     let project = this.projects.get(directory);
     if (!project) {
-      project = { index: new CodeIndex(directory, workspace, this.options.displayRoot), checkpoints: new Map(), commits: new Map() };
+      project = { index: new CodeIndex(directory, workspace, this.options.displayRoot), textFolders: textFolders(workspace, directory), checkpoints: new Map(), commits: new Map() };
       this.projects.set(directory, project);
     }
     return project;
   }
+}
+
+/** The app and the shared packages, which can hold its translation files. Other apps have their own. */
+function textFolders(workspace: Workspace, directory: string): string[] {
+  const shared = workspace.packages.filter((item) => !item.isNextApp && !directory.startsWith(`${item.directory}${path.sep}`) && item.directory !== directory);
+  return [directory, ...shared.map((item) => item.directory)];
 }
 
 /** Like the command line, but an agent cannot add a flag, so the message names the argument it can pass. */
