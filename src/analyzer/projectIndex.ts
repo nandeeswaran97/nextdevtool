@@ -39,6 +39,8 @@ export interface ProjectIndexOptions {
   evaluateConfig?: boolean;
   /** See SnapshotBuildOptions.renderedByLimit. Unset keeps every route. */
   renderedByLimit?: number;
+  /** Facts of a file that an earlier run read with the same text. */
+  known?: (file: string, source: string) => SourceFacts | undefined;
   /** Receives each file with its syntax tree as it is parsed. */
   onParse?: (file: string, source: string, result: ParseResult, facts: SourceFacts) => void;
 }
@@ -58,7 +60,7 @@ export class ProjectIndex {
   readonly parsedFiles: string[] = [];
   private readonly root: string;
   private readonly modules = new Map<string, ScannedModule>();
-  private readonly resolver: ImportResolver;
+  readonly resolver: ImportResolver;
   private metadata: ProjectMetadata | null = null;
   private styles: StyleSource[] = [];
 
@@ -101,7 +103,8 @@ export class ProjectIndex {
   async listCurrentFiles(): Promise<string[]> {
     const shared = await Promise.all([...this.sharedDirectories()].map((cwd) =>
       glob(SOURCE_GLOBS, { cwd, absolute: true, nodir: true, ignore: IGNORE })));
-    return [...await this.listSourceFiles(), ...shared.flat().map(normalizePath)];
+    // The folders are read side by side, so without sorting the order of an answer's lists changes between runs.
+    return [...await this.listSourceFiles(), ...shared.flat().map(normalizePath).sort()];
   }
 
   async applyChange(kind: FileChange, filePath: string): Promise<ProjectSnapshot> {
@@ -218,7 +221,7 @@ export class ProjectIndex {
 
     const relative = this.toRelative(absolute);
     const { onParse } = this.options;
-    const facts = parseSource(absolute, source, onParse && ((result, parsed) => onParse(absolute, source, result, parsed)));
+    const facts = this.options.known?.(absolute, source) ?? parseSource(absolute, source, onParse && ((result, parsed) => onParse(absolute, source, result, parsed)));
     this.parsedFiles.push(relative);
     const owner = this.resolver.sharedPackage(absolute);
     this.modules.set(absolute, {

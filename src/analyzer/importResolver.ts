@@ -5,12 +5,20 @@ import type { WorkspacePackage } from './workspace.js';
 
 const EXTENSIONS = ['.tsx', '.ts', '.jsx', '.js', '.mjs', '.cjs'];
 
+/** Where imports lead, kept from an earlier run. Undefined is not known, null leads nowhere in the workspace. */
+export interface ResolverMemory {
+  get(fromFile: string, specifier: string): string | null | undefined;
+  set(fromFile: string, specifier: string, target: string | null): void;
+  clear(): void;
+}
+
 /**
  * Resolves TypeScript path aliases and package.json exports.
  * oxc-resolver reads tsconfig paths. No language server is started.
  */
 export class ImportResolver {
   private factory: ResolverFactory;
+  private memory: ResolverMemory | undefined;
   private readonly workspacePackages: WorkspacePackage[];
   private readonly packagesByName: Map<string, WorkspacePackage>;
   private readonly packageExports = new Map<string, boolean>();
@@ -22,7 +30,13 @@ export class ImportResolver {
     this.factory = this.create();
   }
 
+  /** Trial of a saved index. A reload forgets what was remembered. */
+  remember(memory: ResolverMemory): void {
+    this.memory = memory;
+  }
+
   reload(): void {
+    this.memory?.clear();
     this.factory.clearCache();
     this.factory = this.create();
     this.packageExports.clear();
@@ -50,6 +64,14 @@ export class ImportResolver {
   }
 
   resolve(fromFile: string, specifier: string): string | null {
+    const known = this.memory?.get(fromFile, specifier);
+    if (known !== undefined) return known;
+    const target = this.find(fromFile, specifier);
+    this.memory?.set(fromFile, specifier, target);
+    return target;
+  }
+
+  private find(fromFile: string, specifier: string): string | null {
     const direct = this.tryResolve(() => this.factory.resolveFileSync(fromFile, specifier).path);
     if (direct) return direct;
     const [first, second] = specifier.split('/');
