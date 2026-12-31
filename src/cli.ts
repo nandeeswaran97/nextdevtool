@@ -11,10 +11,12 @@ import { generateSnapshot } from './analyzer/projectIndex.js';
 import { normalizePath } from './analyzer/importResolver.js';
 import { hasInstalledNext } from './analyzer/projectScanner.js';
 import { CodeTools, chooseDisplayRoot, INSTRUCTIONS, TOOLS } from './mcp/codeTools.js';
+import { mapAnswer, type MapOptions } from './mcp/mapAnswer.js';
 import { SharedTools } from './mcp/dashboardLink.js';
 import { serveStdio } from './mcp/stdio.js';
 import { redactSnapshotEnv } from './ui/env.js';
 import { startVisualizerServer } from './server/index.js';
+import { CodeIndex } from './search/codeIndex.js';
 import { keepHeapSmall } from './search/memory.js';
 import { isLoopbackTarget, normalizeTargetUrl } from './server/resolveTarget.js';
 import type { VisualizerOptions, VisualizerServer } from './types.js';
@@ -119,6 +121,18 @@ async function runMcp(directory: string, app: string | undefined, target: string
   process.stdout.write('', () => process.exit());
 }
 
+/** Print the map to stdout, for agents without MCP. */
+async function runMap(directory: string, app: string | undefined, options: MapOptions): Promise<void> {
+  const requested = normalizePath(directory);
+  const workspace = await discoverWorkspace(requested);
+  const selected = selectWorkspaceApp(workspace, requested, app);
+  const index = new CodeIndex(selected.directory, workspace, chooseDisplayRoot(normalizePath(process.cwd()), requested));
+  await index.refresh();
+  // `nextdevtool map | head` closes the pipe early.
+  process.stdout.on('error', () => process.exit());
+  console.log(mapAnswer(index, selected.name, options));
+}
+
 async function main() {
   const program = new Command();
   const version = await resolvePackageVersion();
@@ -138,6 +152,16 @@ async function main() {
     .option('--target <url>', 'Address of the Next.js dev server on this computer, for the errors tool')
     .action((projectRoot: string, options: { app?: string; target?: string }) =>
       runMcp(path.resolve(projectRoot), options.app ?? program.opts<CliOptions>().app, options.target, version));
+
+  program
+    .command('map')
+    .description('Print a compact map of the routes and components, for coding agents that do not use MCP')
+    .argument('[projectRoot]', 'Path to the Next.js project', process.cwd())
+    .option('--app <name-or-path>', 'Select a Next.js app by package name or workspace-relative path')
+    .option('--under <route>', 'Only routes at or below this path, such as /settings, and the components on their pages')
+    .option('--all', 'List every component of a large app instead of a summary of each folder')
+    .action((projectRoot: string, { app, ...options }: { app?: string; under?: string; all?: boolean }) =>
+      runMap(path.resolve(projectRoot), app ?? program.opts<CliOptions>().app, options));
 
   program
     .argument('[projectRoot]', 'Path to the Next.js project', process.cwd())

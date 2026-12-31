@@ -12,7 +12,7 @@ const app = { type: 'string', description: 'Next.js app to use, by package name 
 export const INSTRUCTIONS =
   'These tools read this Next.js app by meaning, from a syntax tree of every file. Before you change a component, function or file, call impact: it follows re-exports, dynamic imports, API requests and tRPC calls to the pages and tests that a text search misses. ' +
   'After you edit, call check. In an unknown app, start with list_routes, then explain for one page or API route. Use find for the real uses of one name, and errors for what the running dev server reports. ' +
-  'For text on screen or any other string, use your own text search. ' +
+  'To go from text seen on screen to its translation key, component and page, or to list the env variables that browser code reads, call in_browser. For any other string, use your own text search. ' +
   'The tools cover the app and the workspace packages it imports, not node_modules, and see files saved on disk at the next call. Only errors needs a running dev server. ' +
   '[masked] stands for a credential written in the source, so read the file itself before you edit that line.';
 
@@ -22,7 +22,7 @@ const APP_TOOLS: readonly McpTool[] = [
     title: 'See what a change reaches',
     upfront: true,
     description: 'Before an edit, or to answer where something is shown or used: the pages, layouts, API routes and tests that a component, function, hook, type or file reaches, directly or through other code, each with the path to it. ' +
-      'Says when a use could not be followed. Pass a name, a file, or both. Not for text on screen: your own text search finds that. {} covers everything changed since the last git commit.',
+      'Says when a use could not be followed. Pass a name, a file, or both. For text seen on screen, call in_browser. {} covers everything changed since the last git commit.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -94,6 +94,21 @@ const APP_TOOLS: readonly McpTool[] = [
         offset,
       },
       required: ['name'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'in_browser',
+    title: 'Find screen text and browser env variables',
+    description: 'From what a browser gets to the code behind it. Pass "text" as it is seen on screen, in any language: returns its translation key or the place in the code, the component that shows it and the pages it is on. Text with a name or number filled in is found too. ' +
+      'Or pass "env": true for every env variable that browser code reads, those that are undefined there first. Not a general text search: ids, comments and other strings are left out.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        text: { type: 'string', description: 'Text on screen, such as a heading, button or message.' },
+        route: { type: 'string', description: 'With text: only places that this page shows, such as /settings/profile. For short texts such as Save.' },
+        env: { type: 'boolean', description: 'List the env variables read in browser code instead.' },
+      },
       additionalProperties: false,
     },
   },

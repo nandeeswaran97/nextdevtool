@@ -56,7 +56,7 @@ test('mcp serves clients that open with initialize, and exits when stdin closes'
   raw(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }));
   assert.deepEqual((await request('ping')).result, {});
   const { tools } = (await request('tools/list')).result;
-  assert.deepEqual(tools.map((tool) => tool.name), ['impact', 'check', 'list_routes', 'explain', 'find', 'errors']);
+  assert.deepEqual(tools.map((tool) => tool.name), ['impact', 'check', 'list_routes', 'explain', 'find', 'in_browser', 'errors']);
   const found = await request('tools/call', { name: 'find', arguments: { name: 'Home' } });
   assert.equal(found.result.isError, false);
   assert.match(found.result.content[0].text, /^Home {2}component {2}app\/page\.tsx:1/);

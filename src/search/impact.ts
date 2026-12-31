@@ -30,13 +30,20 @@ export interface Impact {
   unsure: string[];
 }
 
-interface Edge { user: string; file: IndexedFile; definition?: Definition; start: number }
+interface Edge {
+  user: string;
+  file: IndexedFile;
+  definition?: Definition;
+  start: number;
+  /** The use is a request, so the code runs apart from its user. */
+  request?: true;
+}
 
 /** Code outside every declaration of a file. It runs whenever the file is imported. */
 const REST = '*rest*';
 
-/** Follow uses backwards from some declarations to the routes that reach them. */
-export function findImpact(index: CodeIndex, places: readonly SymbolPlace[]): Impact {
+/** Follow uses backwards from some declarations to the routes that reach them. Without `requests`, only code that runs as part of the route counts. */
+export function findImpact(index: CodeIndex, places: readonly SymbolPlace[], requests = true): Impact {
   const users = mapUsers(index);
   const { inside } = linkProcedures(index);
   const reached = new Map<string, Dependent>();
@@ -50,7 +57,8 @@ export function findImpact(index: CodeIndex, places: readonly SymbolPlace[]): Im
   const edited = reached.size;
   for (const key of queue) {
     const through = reached.get(key)!;
-    for (const { user, file, definition, start } of users.get(key) ?? []) {
+    for (const { user, file, definition, start, request } of users.get(key) ?? []) {
+      if (request && !requests) continue;
       reach(user, { file, start, through, ...(definition ? { definition } : {}) });
     }
     // A router that changes can change each procedure in it.
@@ -188,7 +196,7 @@ function mapUsers(index: CodeIndex): Map<string, Edge[]> {
         const names = [...(site.method ? [site.method] : endpoint.methods), 'default'];
         for (const name of names) {
           const origin = index.originOfExport(handler, name);
-          if (origin) add(keyOf(origin), { user: userKey(file, definition), file, start: site.start, ...(definition ? { definition } : {}) });
+          if (origin) add(keyOf(origin), { user: userKey(file, definition), file, start: site.start, request: true, ...(definition ? { definition } : {}) });
         }
       }
     }
@@ -196,7 +204,7 @@ function mapUsers(index: CodeIndex): Map<string, Edge[]> {
   for (const [target, uses] of links.uses) {
     for (const { file, call } of uses) {
       const definition = ownerOf(file)(call.start);
-      add(target, { user: userKey(file, definition), file, start: call.start, ...(definition ? { definition } : {}) });
+      add(target, { user: userKey(file, definition), file, start: call.start, request: true, ...(definition ? { definition } : {}) });
     }
   }
   // `createCaller(usersRouter).list()` names the router and the procedure apart, and an API route serves all of its router.

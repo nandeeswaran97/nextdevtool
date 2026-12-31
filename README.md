@@ -15,6 +15,7 @@ A local dashboard for Next.js projects. It reads your source and shows the route
 - **Environment variables** - See names and where they are read. Values are never shown.
 - **Assets** - Find files in `public/` that no source file or stylesheet names
 - **Tools for coding agents** - An MCP server that shows an agent which pages, API routes and tests a change reaches, what an edit broke, how the app is built and what the dev server reports
+- **Map for agents without MCP** - `nextdevtool map` prints the routes and components as short text
 - **Live** - Follow routes, errors and logs from a running Next.js 16 dev server
 
 ## 🚀 Quick Start
@@ -95,7 +96,7 @@ The dashboard and JSON commands inspect source by default. For a trusted project
 
 ### Give a coding agent the same view (MCP)
 
-`npx nextdevtool` is for you and for your coding agents. While the dashboard runs, agents get 6 tools that read the project from its syntax trees, for questions that a text search answers badly: what does this change reach, and what did my edit break? They need no dev server. When `next dev` runs with Next.js 16 or later, the `errors` tool also reads its compile errors, page errors and log through the MCP endpoint built into Next.js.
+`npx nextdevtool` is for you and for your coding agents. While the dashboard runs, agents get 7 tools that read the project from its syntax trees, for questions that a text search answers badly: what does this change reach, and what did my edit break? They need no dev server. When `next dev` runs with Next.js 16 or later, the `errors` tool also reads its compile errors, page errors and log through the MCP endpoint built into Next.js.
 
 Answer the question at the first start to connect an agent, or ask for it again:
 
@@ -135,6 +136,7 @@ In a monorepo with several Next.js apps, the question connects the agent to the 
 | `list_routes` | Maps the app: every page with how it renders and every API route with its methods. A large app comes back as sections to open | `{ "under": "/settings" }` |
 | `explain` | Describes one page or API route: layouts, main components, requests and tRPC calls with their handlers, server actions and, for an API route, its callers | `{ "route": "/dashboard" }` |
 | `find` | Lists every real use of a component, function, hook or type, also under another import name, with the props that each use passes | `{ "name": "UserCard" }` |
+| `in_browser` | Goes from text seen on screen, in any language, to its translation key or place in the code, the component that shows it and the pages it is on. With `env`, lists the env variables that browser code reads | `{ "text": "Danger zone" }` |
 | `errors` | Asks the running dev server for compile errors, errors in open pages and errors in its log, and names the other pages that use the same code | `{}` |
 
 `impact`, `find` and `explain` follow imports through index files and new names, `import()`, `require()` and `next/dynamic`, requests to your API routes, and tRPC calls to the procedures behind them. When something could not be followed, such as a URL built at runtime, the answer says so and names the place.
@@ -147,11 +149,24 @@ For the current git changes, `impact` compares each function, component, type an
 
 `errors` finds the dev server of your project by itself on ports 3000 to 3010, or on the port that Next.js notes in its build folder, and ignores servers of other projects. For another port, start the server with `nextdevtool mcp --target http://localhost:4000`; only addresses on your own computer are accepted. Errors in pages are known only while a page is open in a browser, and compile errors only with Turbopack. Pass `{ "logs": 50 }` for the last log lines of every kind.
 
+`in_browser` reads translation files in JSON, TypeScript or JavaScript that are named after their language, in a folder such as `messages`, `locales`, `i18n` or `dictionaries` of the app or a shared package. It follows keys passed to `t()` and similar functions, `<Trans i18nKey>`, and dictionaries such as `dict.cart.add`. Text with a value filled in is found too: "You have 14 days left" leads to "You have {{days}} days left". For a short text that is in many places, add the page: `{ "text": "Save", "route": "/settings/profile" }`. A key that is put together at runtime is marked as one that may be the text. `{ "env": true }` lists the variables without the `NEXT_PUBLIC_` prefix first, because they are undefined in the browser, and those in code that the server and the browser share.
+
 Long lists can be paged with `limit` and `offset`; `impact` also takes `list`, such as `{ "name": "Button", "list": "pages", "offset": 25 }`. An answer stops at 30,000 characters. Values that look like credentials written in the source, such as `process.env.KEY ?? "sk-..."`, are shown as `[masked]`. This catches common formats, not every secret.
 
 To start faster, the tools keep what they read from each source file in your user cache folder: `~/Library/Caches/nextdevtool` on macOS, `%LOCALAPPDATA%\nextdevtool\Cache` on Windows and `~/.cache/nextdevtool` on Linux. A file is read again when its text changes. The saved index holds names and strings from your source, so only your user account can open it on macOS and Linux. It takes about 40 MB for an app with 3,500 files, and is deleted after 14 days without use. Set `NEXTDEVTOOL_CACHE=off` to turn it off, or `NEXTDEVTOOL_CACHE_DIR` to use another folder. You can delete the folder at any time.
 
 The tools never write in your project. `check` and `impact` write the committed source to a temporary folder to compare with it, scan it and delete it. The server covers the app and the workspace packages the app imports, and picks up saved files on the next call. It does not run your code or read `.env` files.
+
+### Print a map for agents without MCP
+
+```bash
+nextdevtool map
+nextdevtool map ./checkout --app apps/web --under /settings
+```
+
+`map` prints every page with how it renders and its main components, every API route with its methods, and the components by folder with the number of pages that use each. It is Markdown on stdout, and nothing is written in your project. An app with more than 300 components gets one line for each folder; `--under` opens one part of the app, and `--all` lists everything.
+
+To let an agent use it, add a line such as "Run `npx nextdevtool map` to see the routes and components" to your `AGENTS.md`. That stays right as the code changes, unlike a saved copy.
 
 ### Host the dashboard behind an authenticated proxy
 
