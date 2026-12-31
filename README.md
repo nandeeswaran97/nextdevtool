@@ -149,6 +149,8 @@ For the current git changes, `impact` compares each function, component, type an
 
 Long lists can be paged with `limit` and `offset`; `impact` also takes `list`, such as `{ "name": "Button", "list": "pages", "offset": 25 }`. An answer stops at 30,000 characters. Values that look like credentials written in the source, such as `process.env.KEY ?? "sk-..."`, are shown as `[masked]`. This catches common formats, not every secret.
 
+To start faster, the tools keep what they read from each source file in your user cache folder: `~/Library/Caches/nextdevtool` on macOS, `%LOCALAPPDATA%\nextdevtool\Cache` on Windows and `~/.cache/nextdevtool` on Linux. A file is read again when its text changes. The saved index holds names and strings from your source, so only your user account can open it on macOS and Linux. It takes about 40 MB for an app with 3,500 files, and is deleted after 14 days without use. Set `NEXTDEVTOOL_CACHE=off` to turn it off, or `NEXTDEVTOOL_CACHE_DIR` to use another folder. You can delete the folder at any time.
+
 The tools never write in your project. `check` and `impact` write the committed source to a temporary folder to compare with it, scan it and delete it. The server covers the app and the workspace packages the app imports, and picks up saved files on the next call. It does not run your code or read `.env` files.
 
 ### Host the dashboard behind an authenticated proxy
