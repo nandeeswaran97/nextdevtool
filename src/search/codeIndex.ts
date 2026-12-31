@@ -7,7 +7,7 @@ import { isServerEntry } from '../analyzer/projectScanner.js';
 import { parseSource, type ScannedModule, type SourceFacts } from '../analyzer/sourceFacts.js';
 import type { Workspace } from '../analyzer/workspace.js';
 import type { ProjectSnapshot, RouteInfo } from '../types.js';
-import { SavedIndex, savedIndexMode } from './savedIndex.js';
+import { SavedIndex } from './savedIndex.js';
 import { findClientRequests } from './apiClients.js';
 import { indexFile, UNNAMED_DEFAULT, type Definition, type FactSite, type FileIndex, type ModuleExport, type Token } from './fileIndex.js';
 
@@ -62,12 +62,12 @@ export class CodeIndex {
 
   readonly workspaceRoot: string;
   private readonly saved: SavedIndex | undefined;
+  private saving: NodeJS.Timeout | undefined;
 
   /** `shownFrom` is the folder that paths are shown for, when a copy of the project is scanned. */
-  constructor(readonly projectRoot: string, private readonly workspace: Workspace, readonly displayRoot: string, private readonly shownFrom = projectRoot) {
-    const mode = savedIndexMode();
+  constructor(readonly projectRoot: string, workspace: Workspace, readonly displayRoot: string, private readonly shownFrom = projectRoot) {
     this.workspaceRoot = workspace.root;
-    this.saved = mode && new SavedIndex(workspace.root, shownFrom, mode);
+    this.saved = SavedIndex.open(workspace.root, shownFrom);
     this.project = new ProjectIndex(projectRoot, {
       workspace,
       evaluateConfig: false,
@@ -102,8 +102,7 @@ export class CodeIndex {
   private async update(): Promise<void> {
     if (!this.current) {
       const started = Date.now();
-      await this.saved?.load();
-      await this.saved?.attach(this.project.resolver, this.workspace.packages);
+      this.saved?.load();
       const snapshot = await this.project.coldScan();
       const files = await this.project.listCurrentFiles();
       await this.stamp([...new Set([...files, ...this.configFiles, ...this.project.scannedModules().keys()])]);
@@ -160,21 +159,22 @@ export class CodeIndex {
     return changed;
   }
 
-  /** Use what an earlier run read from this file, when its text is the same. */
+  /** What an earlier run read from this file, when its text is the same. */
   private recall(file: string, source: string): SourceFacts | undefined {
     const known = this.saved?.get(file, source);
     if (known) this.parsed.set(file, known.index);
     return known?.facts;
   }
 
-  private saving: NodeJS.Timeout | undefined;
-
   /** Save shortly after the answer. A scan of a commit only reads the saved index. */
   private keep(): void {
     if (!this.saved || this.shownFrom !== this.projectRoot) return;
     clearTimeout(this.saving);
     this.saving = setTimeout(() => {
-      void this.saved!.save(new Set(this.parsed.keys())).catch((error: unknown) => console.error(`nextdevtool: could not save the index: ${String(error)}`));
+      // Without a saved index the next start only takes longer.
+      void this.saved!.save([...this.parsed.keys()]).catch((error: unknown) => {
+        if (process.env.NEXTDEVTOOL_DEBUG) console.error('nextdevtool: could not save the index:', error);
+      });
     }, 500);
   }
 

@@ -60,7 +60,7 @@ export class ProjectIndex {
   readonly parsedFiles: string[] = [];
   private readonly root: string;
   private readonly modules = new Map<string, ScannedModule>();
-  readonly resolver: ImportResolver;
+  private readonly resolver: ImportResolver;
   private metadata: ProjectMetadata | null = null;
   private styles: StyleSource[] = [];
 

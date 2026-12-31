@@ -7,6 +7,8 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+// The user's own cache folder stays as it is.
+process.env.NEXTDEVTOOL_CACHE = 'off';
 const repoRoot = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const { version } = JSON.parse(await readFile(path.join(repoRoot, 'package.json'), 'utf8'));
 // The space in the folder name is deliberate: it breaks unquoted paths.
