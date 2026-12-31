@@ -1,14 +1,19 @@
+import type { ApiEndpointInfo } from '../types.js';
 import type { CodeIndex, IndexedFile, Origin } from '../search/codeIndex.js';
 import type { FactSite } from '../search/fileIndex.js';
 import { countUsingFiles } from '../search/impact.js';
 import { keyOf, linkProcedures } from '../search/procedures.js';
 import { describeRoute, type RouteContext, type RouteUse } from '../search/routeContext.js';
 import { describeEndpointPlace, dynamicMatchNote, factLabel, functionName, handlerPlace, originOf, traceApi } from '../search/search.js';
+import { readRequestPath } from '../search/urls.js';
 import { count, lineText, methodsOf, placeOf, some } from './format.js';
 
 const MAX_COMPONENTS = 25;
 const MAX_ROWS = 25;
+/** Requests of an API route that are listed. They say little about who calls it. */
+const MAX_OWN_REQUESTS = 10;
 const MAX_UNREAD = 5;
+const MAX_HOSTS = 4;
 /** A component that this many files use is a building block, and says little about one page. */
 const SHARED_FROM = 12;
 const UI_FOLDER = /(?:^|[/-])(?:ui|icons?)(?:\/|\.[jt]sx?$)/;
@@ -47,10 +52,17 @@ export function explainAnswer(index: CodeIndex, { route }: { route: string }): s
   const order = [...new Set(context.own.facts.map(({ file }) => file))];
   const requests = context.own.facts.filter(({ site }) => site.kind === 'fetch' && !site.forwards && !isProcedureHook(context.own, site))
     .sort((a, b) => order.indexOf(a.file) - order.indexOf(b.file) || a.site.start - b.site.start);
-  section('Requests', requests.map(({ file, site }) => {
+  // The code an API route imports can send a hundred requests to other services. Its own and those to this app say more.
+  const near = pages.length ? requests : requests.filter(({ file, site }) => handlers.some((item) => item.file === file.appPath) || handlerPlace(index, site)).slice(0, MAX_OWN_REQUESTS);
+  section(pages.length ? 'Requests' : 'Requests it sends', near.map(({ file, site }) => {
     const handler = handlerPlace(index, site);
     return `${placeOf(file, site.start)}  ${factLabel(site).replace(/^request /, '')}${handler ? `  handled in ${handler}` : ''}`;
   }));
+  const far = requests.filter((item) => !near.includes(item));
+  if (far.length) {
+    const hosts = [...new Set(far.map(({ site }) => /^https?:\/\/([^/{?#]+)(?=[/?#]|$)/.exec(site.url ?? '')?.[1]).filter((host) => host !== undefined))];
+    lines.push('', `Not listed: ${count(far.length, 'request')} in code that it imports${hosts.length ? `, to ${some(hosts, MAX_HOSTS)}` : ''}.`);
+  }
   section('tRPC calls', context.own.procedures.map(({ file, call }) => {
     const places = linkProcedures(index).behind(call).map((origin) => procedureHandler(index, origin));
     return `${placeOf(file, call.start)}  ${call.name}()  handled in ${places.join(', ')}`;
@@ -107,16 +119,30 @@ function componentTree(index: CodeIndex, { components }: RouteUse): string[] {
 }
 
 function callersOf(index: CodeIndex, url: string, section: (title: string, rows: string[]) => void, lines: string[]): void {
-  const { callers, unread, elsewhere } = traceApi(index, url);
+  const { handlers, callers, unread, elsewhere } = traceApi(index, url);
   section(`Called from ${count(callers.length, 'place')}`, callers.map(({ file, site, missingMethod }) => {
     const around = functionName(site.scope);
     return `${placeOf(file, site.start)}  ${around ? `in ${around}  ` : ''}${lineText(file, site.start)}${missingMethod ? `\n  ! there is no ${site.method} handler at this path` : ''}`;
   }));
-  if (!callers.length) lines.push('', 'No request in the scanned files goes to this path.');
+  if (!callers.length) {
+    lines.push('', 'No request in the scanned files goes to this path.');
+    const written = pathMentions(index, url, handlers);
+    if (written.length) lines.push(`The path is written here, in code that was not followed as a request: ${some(written, MAX_UNREAD)}`);
+  }
   if (elsewhere) lines.push(`${count(elsewhere, 'more request')} ${elsewhere === 1 ? 'reaches' : 'reach'} the same handler under another path.`);
   if (unread.length) {
     lines.push('', `Not followed: ${count(unread.length, 'browser request')} with a URL built at runtime, which may call this too: ${some(unread.map(({ file, start }) => placeOf(file, start)), MAX_UNREAD)}`);
   }
+}
+
+/** Strings that hold the path of an API route, apart from those in its own file. */
+function pathMentions(index: CodeIndex, url: string, handlers: readonly ApiEndpointInfo[]): string[] {
+  const basePath = index.snapshot.nextConfig?.basePath;
+  const wanted = readRequestPath(url, basePath)?.segments.join('/');
+  const own = new Set(handlers.map((item) => item.file));
+  return [...index.files.values()].filter((file) => !own.has(file.appPath)).flatMap((file) => [...new Set(file.tokens
+    .filter((token) => token.role === 'string' && token.name.startsWith('/') && readRequestPath(token.name, basePath)?.segments.join('/') === wanted)
+    .map((token) => placeOf(file, token.start)))]);
 }
 
 /** The procedures of the routers that a tRPC route handler names. */

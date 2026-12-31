@@ -146,3 +146,19 @@ test('the project snapshot labels status and timing unavailable', async () => {
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test('a Request object names the URL and method of the fetch that sends it', () => {
+  const calls = parseSource('app/request.ts', [
+    'export async function send(path, config) {',
+    "  await fetch(new Request('/api/inline', { method: 'POST' }));",
+    "  const request = new Request('/api/named', { method: 'DELETE' });",
+    '  await fetch(request);',
+    '  const unknown = new Request(path, config);',
+    '  await fetch(unknown);',
+    "  await fetch(request, { method: 'PUT' });",
+    '}',
+  ].join('\n')).outboundCalls;
+  assert.deepEqual(calls.map(({ line, url, method }) => [line, url, method]), [
+    [2, '/api/inline', 'POST'], [4, '/api/named', 'DELETE'], [6, null, null], [7, '/api/named', 'PUT'],
+  ]);
+});

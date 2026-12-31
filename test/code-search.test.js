@@ -74,7 +74,7 @@ const FILES = {
 
 async function setup(t, extra = {}) {
   const root = await realpath(await mkdtemp(path.join(tmpdir(), 'nextdevtool-search-')));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  t.after(() => rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
   await Promise.all(Object.entries({ ...FILES, ...extra }).map(([file, content]) => write(root, file, content)));
   const tools = new CodeTools({ directory: root, displayRoot: root });
   /** Result lines that start with a file and line. */
@@ -269,6 +269,62 @@ test('requests through an API client reach their handlers', async (t) => {
   assert.match(traced, /app\/clients\/page\.tsx:10/);
 });
 
+test('requests through new Request() and constants reach their handlers', async (t) => {
+  const { call } = await setup(t, {
+    'lib/fetch-wrapper.ts': [
+      'async function http<T>(path: string, config: RequestInit): Promise<T> {',
+      '  const request = new Request(path, config);',
+      '  const response = await fetch(request);',
+      '  return response.json();',
+      '}',
+      'export async function post<T, U>(path: string, body: T, config?: RequestInit): Promise<U> {',
+      "  const init = { method: 'POST', body: JSON.stringify(body), ...config };",
+      '  return await http<U>(path, init);',
+      '}',
+      'export async function remove<U>(path: string, config?: RequestInit): Promise<U> {',
+      "  const init = { method: 'DELETE', ...config };",
+      '  return await http<U>(path, init);',
+      '}',
+    ].join('\n'),
+    'lib/paths.ts': "export const USERS = '/api/users';",
+    'components/people.tsx': [
+      "'use client';",
+      "import { post, remove } from '@/lib/fetch-wrapper';",
+      "import { USERS } from '@/lib/paths';",
+      'export function People({ id, full }) {',
+      "  const add = () => post<Body, User>('/api/users', { id });",
+      '  const drop = () => remove(`/api/users/${id}`);',
+      '  const list = () => fetch(USERS);',
+      "  const some = () => { const url = full ? `/api/users?full=${full}` : '/api/users'; return fetch(url); };",
+      "  const inline = () => fetch(new Request('/api/users', { method: 'POST' }));",
+      "  const joined = () => { const end = '/api/users'; return fetch(`${process.env.NEXT_PUBLIC_URL}${end}`); };",
+      "  const either = () => { const url = full ? full() : '/api/users'; return fetch(url); };",
+      '  return <button onClick={add} />;',
+      '}',
+    ].join('\n'),
+  });
+  const users = await call('explain', { route: '/api/users' });
+  const lines = users.split('\n').filter((line) => line.startsWith('components/people.tsx:')).map((line) => Number(/:(\d+)/.exec(line)[1]));
+  assert.deepEqual(lines, [5, 7, 8, 9, 10]);
+  assert.doesNotMatch(users, /there is no \w+ handler/);
+  // One of its two URLs is unknown, so it is named and not guessed.
+  assert.match(users, /Not followed: 1 browser request [^\n]*: components\/people\.tsx:11$/m);
+  assert.match(await call('explain', { route: '/api/users/[id]' }), /people\.tsx:6 [^\n]*\n {2}! there is no DELETE handler/);
+});
+
+test('explain of an API route is about its callers, and sums up what its imports request', async (t) => {
+  const { call } = await setup(t, {
+    'lib/mail.ts': "export const send = () => fetch('https://mail.example.com/send');\nexport const log = (area) => fetch(`https://log.${area}/add`);",
+    'app/api/mail/route.ts': "import { log, send } from '@/lib/mail';\nexport async function POST() { await send(); await log('eu'); await fetch('https://own.example.com/x'); return fetch('/api/users'); }",
+    'lib/queue.ts': "import { enqueue } from 'queue';\nexport const later = () => enqueue('/api/mail');",
+    'app/queue/page.tsx': "import { later } from '@/lib/queue';\nexport default function Page() { later(); return null; }",
+  });
+  const mail = await call('explain', { route: '/api/mail' });
+  assert.match(mail, /No request in the scanned files goes to this path\.\nThe path is written here, in code that was not followed as a request: lib\/queue\.ts:2\n/);
+  assert.match(mail, /\nRequests it sends\napp\/api\/mail\/route\.ts:2 [^\n]*own\.example\.com[^\n]*\napp\/api\/mail\/route\.ts:2 [^\n]*handled in app\/api\/users\/route\.ts:1\n/);
+  assert.match(mail, /\nNot listed: 2 requests in code that it imports, to mail\.example\.com\.$/m);
+});
+
 test('a constant in another file completes a URL, and follows its edits', async (t) => {
   const { root, call } = await setup(t, {
     'lib/base.ts': "export const BASE = '/api';",
@@ -433,14 +489,48 @@ test('check says so when the process that scans a commit cannot start', async (t
   git('init', '-q');
   git('add', '.');
   git('commit', '-qm', 'first');
-  await call('list_routes');
   const { execPath } = process;
   t.after(() => { process.execPath = execPath; });
   process.execPath = path.join(root, 'no-such-node');
+  // Without an edit the project itself is the last commit, and no process is needed.
+  const unedited = new CodeTools({ directory: root, displayRoot: root });
+  assert.match(await unedited.call('check', {}), /^No scanned source file differs from the last commit/);
+  await write(root, 'lib/types.ts', 'export interface User { id: number; name: string }');
   await assert.rejects(call('check'), /The project could not be scanned as it was in HEAD: the separate process for it could not start: .*ENOENT/);
   // The failure is not kept.
   process.execPath = execPath;
+  assert.match(await call('check'), /\nCompared with the last commit \([0-9a-f]{7}\): changed lib\/types\.ts\./);
+});
+
+test('a project without edits stands for the last commit, apart from generated files', async (t) => {
+  const { root, call } = await setup(t, { '.gitignore': 'generated/\n', 'generated/client.ts': 'export const made = 1;' });
+  const git = (...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', ...args], { cwd: root, stdio: 'pipe' });
+  git('init', '-q');
+  git('add', '.');
+  git('commit', '-qm', 'first');
   assert.match(await call('check'), /^No scanned source file differs from the last commit/);
+  await write(root, 'generated/client.ts', 'export const made = 22;');
+  assert.match(await call('check'), /^No scanned source file differs from the last commit/);
+  await write(root, 'components/chart.tsx', "'use client';\nexport function Chart() { return <p>{process.env.CHART_KEY}</p>; }");
+  assert.match(await call('check'), /^1 problem from your edit\n1\. components\/chart\.tsx:2 [^]*: changed components\/chart\.tsx\./);
+  // The next commit becomes the one to compare with.
+  git('commit', '-qam', 'second');
+  assert.match(await call('check'), /^No scanned source file differs from the last commit/);
+});
+
+test('a checkpoint that is not there is reported', async (t) => {
+  const { root, call } = await setup(t);
+  const git = (...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', ...args], { cwd: root, stdio: 'pipe' });
+  assert.match(await call('check', { against: 'checkpoint' }), /^You have no checkpoint: [^\n]* Compared with the state when this server first scanned the app/);
+  git('init', '-q');
+  git('add', '.');
+  git('commit', '-qm', 'first');
+  await write(root, 'components/chart.tsx', "'use client';\nexport function Chart() { return <p />; }");
+  for (const tool of ['check', 'impact']) {
+    assert.match(await call(tool, { against: 'checkpoint' }), /^You have no checkpoint: none was set, or the server restarted since, which clears them\. Compared with the last commit \([0-9a-f]{7}\) instead\.\n\n[^]*(?:chart\.tsx|Chart)/);
+  }
+  await call('check', { checkpoint: true });
+  assert.match(await call('check', { against: 'checkpoint' }), /^No scanned source file differs from the checkpoint/);
 });
 
 test('long answers can be paged and are capped', async (t) => {

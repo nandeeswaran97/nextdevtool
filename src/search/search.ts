@@ -162,6 +162,8 @@ export function traceApi(index: CodeIndex, url: string): ApiTrace {
       }
       const missingMethod = Boolean(site.method) && handlers.length > 0 &&
         handlers.every((item) => item.methods.length > 0 && !item.methods.some((method) => method === site.method));
+      // `fetch(full ? '/api/users?full=1' : '/api/users')` is one place.
+      if (callers.some((item) => item.file === file && item.site.start === site.start && item.site.method === site.method)) continue;
       callers.push({ file, site, missingMethod });
     }
   }
