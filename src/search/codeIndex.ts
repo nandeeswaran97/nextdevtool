@@ -7,6 +7,7 @@ import { isServerEntry } from '../analyzer/projectScanner.js';
 import { parseSource, type ScannedModule, type SourceFacts } from '../analyzer/sourceFacts.js';
 import type { Workspace } from '../analyzer/workspace.js';
 import type { ProjectSnapshot, RouteInfo } from '../types.js';
+import { SavedIndex } from './savedIndex.js';
 import { findClientRequests } from './apiClients.js';
 import { indexFile, UNNAMED_DEFAULT, type Definition, type FactSite, type FileIndex, type ModuleExport, type Token } from './fileIndex.js';
 
@@ -60,13 +61,17 @@ export class CodeIndex {
   private current: ProjectSnapshot | undefined;
 
   readonly workspaceRoot: string;
+  private readonly saved: SavedIndex | undefined;
+  private saving: NodeJS.Timeout | undefined;
 
   /** `shownFrom` is the folder that paths are shown for, when a copy of the project is scanned. */
   constructor(readonly projectRoot: string, workspace: Workspace, readonly displayRoot: string, private readonly shownFrom = projectRoot) {
     this.workspaceRoot = workspace.root;
+    this.saved = SavedIndex.open(workspace.root, shownFrom);
     this.project = new ProjectIndex(projectRoot, {
       workspace,
       evaluateConfig: false,
+      known: (file, source) => this.recall(file, source),
       onParse: (file, source, result, facts) => this.read(file, source, result, facts),
     });
     const names = ['package.json', 'tsconfig.json', 'jsconfig.json', 'next.config.js', 'next.config.mjs', 'next.config.cjs', 'next.config.ts'];
@@ -97,6 +102,7 @@ export class CodeIndex {
   private async update(): Promise<void> {
     if (!this.current) {
       const started = Date.now();
+      this.saved?.load();
       const snapshot = await this.project.coldScan();
       const files = await this.project.listCurrentFiles();
       await this.stamp([...new Set([...files, ...this.configFiles, ...this.project.scannedModules().keys()])]);
@@ -104,7 +110,9 @@ export class CodeIndex {
       for (const [file, stamp] of this.stamps) if (parseFloat(stamp) >= started) this.stamps.set(file, 'read again');
       this.known = new Set(files);
       await this.readExtras(files);
+      this.saved?.release();
       this.publish(snapshot);
+      this.keep();
       return;
     }
     const listed = new Set(await this.project.listCurrentFiles());
@@ -119,7 +127,10 @@ export class CodeIndex {
     const snapshot = changes.length ? await this.project.applyChanges(changes) : undefined;
     const extrasChanged = await this.readExtras([...listed]);
     // A copy, because what is derived from a snapshot is kept for as long as the snapshot is the same.
-    if (snapshot ?? extrasChanged) this.publish(snapshot ?? { ...this.current });
+    if (snapshot ?? extrasChanged) {
+      this.publish(snapshot ?? { ...this.current });
+      this.keep();
+    }
   }
 
   /** Read those that are new or changed. Returns whether there were any. */
@@ -139,12 +150,32 @@ export class CodeIndex {
       for (const [at, file] of batch.entries()) {
         const source = sources[at];
         this.extras.set(file, this.stamps.get(file) ?? '');
-        if (typeof source === 'string') parseSource(file, source, (result, facts) => this.read(file, source, result, facts));
-        else this.parsed.delete(file);
+        if (typeof source === 'string') {
+          if (!this.recall(file, source)) parseSource(file, source, (result, facts) => this.read(file, source, result, facts));
+        } else this.parsed.delete(file);
         changed = true;
       }
     }
     return changed;
+  }
+
+  /** What an earlier run read from this file, when its text is the same. */
+  private recall(file: string, source: string): SourceFacts | undefined {
+    const known = this.saved?.get(file, source);
+    if (known) this.parsed.set(file, known.index);
+    return known?.facts;
+  }
+
+  /** Save shortly after the answer. A scan of a commit only reads the saved index. */
+  private keep(): void {
+    if (!this.saved || this.shownFrom !== this.projectRoot) return;
+    clearTimeout(this.saving);
+    this.saving = setTimeout(() => {
+      // Without a saved index the next start only takes longer.
+      void this.saved!.save([...this.parsed.keys()]).catch((error: unknown) => {
+        if (process.env.NEXTDEVTOOL_DEBUG) console.error('nextdevtool: could not save the index:', error);
+      });
+    }, 500);
   }
 
   private read(file: string, source: string, result: ParseResult, facts: SourceFacts): void {
@@ -153,6 +184,7 @@ export class CodeIndex {
       const error = result.errors[0];
       if (error) parsed.syntaxError = { message: error.message, start: error.labels[0]?.start ?? 0 };
       this.parsed.set(file, parsed);
+      this.saved?.put(file, source, facts, parsed);
     } catch (error) {
       // One file that cannot be read must not hide the rest of the project.
       this.parsed.delete(file);
