@@ -22,7 +22,7 @@ const APP_TOOLS: readonly McpTool[] = [
     title: 'See what a change reaches',
     upfront: true,
     description: 'Before an edit, or to answer where something is shown or used: the pages, layouts, API routes and tests that a component, function, hook, type or file reaches, directly or through other code, each with the path to it. ' +
-      'Says when a use could not be followed. Pass a name, a file, or both. {} covers everything changed since the last git commit.',
+      'Says when a use could not be followed. Pass a name, a file, or both. Not for text on screen: your own text search finds that. {} covers everything changed since the last git commit.',
     inputSchema: {
       type: 'object',
       properties: {

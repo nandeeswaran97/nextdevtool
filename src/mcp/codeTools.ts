@@ -8,7 +8,7 @@ import { explainAnswer } from './explainAnswer.js';
 import { findAnswer, type FindArguments } from './findAnswer.js';
 import { capAnswer } from './format.js';
 import { impactAnswer, type ImpactArguments } from './impactAnswer.js';
-import type { Project } from './project.js';
+import { prepareCheck, type Project } from './project.js';
 import { routesAnswer, type RoutesArguments } from './routesAnswer.js';
 import { maskSecrets } from './secrets.js';
 import { checkArguments } from './tools.js';
@@ -34,7 +34,7 @@ export class CodeTools {
   constructor(private readonly options: CodeToolsOptions) {}
 
   async warmUp(): Promise<void> {
-    await this.open(this.options.app);
+    await prepareCheck(await this.open(this.options.app), false);
   }
 
   /** Folder of the app that a call is about. */
@@ -46,7 +46,7 @@ export class CodeTools {
   async call(name: string, args: Record<string, unknown>, session = ''): Promise<string> {
     checkArguments(name, args);
     const { app: selected, ...rest } = args;
-    const project = await this.open((selected as string | undefined) ?? this.options.app);
+    const project = await this.open((selected as string | undefined) ?? this.options.app, true);
     return capAnswer(maskSecrets(await this.answer(name, rest, project, session)));
   }
 
@@ -62,7 +62,7 @@ export class CodeTools {
     }
   }
 
-  private async open(selector: string | undefined): Promise<Project> {
+  private async open(selector: string | undefined, called = false): Promise<Project> {
     let opening = this.opened.get(selector);
     if (!opening) {
       // A failed start is not kept, so the next call tries again after the project is fixed.
@@ -73,7 +73,8 @@ export class CodeTools {
       this.opened.set(selector, opening);
     }
     const project = await opening;
-    await project.index.refresh();
+    // An agent that asks something is likely to edit and check later.
+    await Promise.all([project.index.refresh(), called ? prepareCheck(project, true) : undefined]);
     project.first ??= { state: takeBaseline(project.index), at: Date.now() };
     return project;
   }
@@ -83,7 +84,7 @@ export class CodeTools {
     const { directory } = chooseApp(workspace, this.options.directory, selector);
     let project = this.projects.get(directory);
     if (!project) {
-      project = { index: new CodeIndex(directory, workspace, this.options.displayRoot), checkpoints: new Map() };
+      project = { index: new CodeIndex(directory, workspace, this.options.displayRoot), checkpoints: new Map(), commits: new Map() };
       this.projects.set(directory, project);
     }
     return project;

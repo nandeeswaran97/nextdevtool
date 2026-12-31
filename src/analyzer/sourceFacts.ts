@@ -1202,6 +1202,8 @@ interface OutboundBindings {
   eventSources: Set<string>;
   xhrCtors: Set<string>;
   xhrInstances: Set<string>;
+  /** Arguments of `new Request()`, by the name that holds it. */
+  requestObjects: Map<string, unknown>;
 }
 
 function createOutboundBindings(result: ParseResult): OutboundBindings {
@@ -1214,6 +1216,7 @@ function createOutboundBindings(result: ParseResult): OutboundBindings {
     eventSources: new Set(['EventSource']),
     xhrCtors: new Set(['XMLHttpRequest']),
     xhrInstances: new Set(),
+    requestObjects: new Map(),
   };
 
   for (const entry of result.module.staticImports) {
@@ -1277,6 +1280,8 @@ function noteOutboundBinding(node: AstNode, bindings: OutboundBindings): void {
   else if (required === 'eventsource') bindings.eventSources.add(name);
   else if (required && FETCH_MODULES.has(required)) bindings.fetch.add(name);
   if (isConstruct(value, bindings.xhrCtors)) bindings.xhrInstances.add(name);
+  if (isConstruct(value, REQUEST_CTOR)) bindings.requestObjects.set(name, value.arguments);
+  else bindings.requestObjects.delete(name);
 }
 
 function noteOutboundConstruct(
@@ -1318,7 +1323,7 @@ function noteOutboundCall(
   if (callee.type === 'Identifier' && typeof callee.name === 'string') {
     const name = callee.name;
     if (bindings.fetch.has(name)) {
-      remember(facts, lineAt, node, fetchOutbound(node.arguments, readCallUrl(node.arguments, 0), fetchMethod(node.arguments), cache));
+      remember(facts, lineAt, node, readFetch(node.arguments, bindings, cache));
       return;
     }
     const client = bindings.clients.get(name);
@@ -1362,7 +1367,7 @@ function noteOutboundCall(
     member.property === 'fetch' &&
     (member.object === 'window' || member.object === 'globalThis' || member.object === 'self' || bindings.fetch.has(member.object))
   ) {
-    remember(facts, lineAt, node, fetchOutbound(node.arguments, readCallUrl(node.arguments, 0), fetchMethod(node.arguments), cache));
+    remember(facts, lineAt, node, readFetch(node.arguments, bindings, cache));
     return;
   }
 
@@ -1387,6 +1392,18 @@ function noteOutboundCall(
     const config = readRequestConfig(argNode(node.arguments, 0));
     remember(facts, lineAt, node, withCache({ protocol: 'rest', library: client, url: config.url, method: config.method }, cache));
   }
+}
+
+const REQUEST_CTOR = new Set(['Request']);
+
+/** `fetch(url, init)`, or `fetch(request)` with a `new Request(url, init)`. Options next to a request win over its own. */
+function readFetch(args: unknown, bindings: OutboundBindings, cache: string | undefined): Omit<OutboundCallFact, 'start' | 'line'> {
+  const target = argNode(args, 0);
+  const own = target && isConstruct(target, REQUEST_CTOR) ? target.arguments
+    : target?.type === 'Identifier' ? bindings.requestObjects.get(target.name as string) : undefined;
+  const from = own ?? args;
+  const override = own ? explicitMethod(argNode(args, 1)) : undefined;
+  return fetchOutbound(from, readCallUrl(from, 0), override === undefined ? fetchMethod(from) : override, cache);
 }
 
 function fetchOutbound(

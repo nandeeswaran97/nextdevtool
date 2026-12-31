@@ -352,6 +352,14 @@ function findUrl(value: AstNode | undefined, source: string, depth = 0): string 
   }
 }
 
+/** The values a condition can have. */
+function eitherSide(value: AstNode | undefined): AstNode[] {
+  const node = unwrap(value);
+  return node?.type === 'ConditionalExpression' ? [...eitherSide(child(node, 'consequent')), ...eitherSide(child(node, 'alternate'))]
+    // Without a value, as in `id ? '/api/users' : null`, no request is sent.
+    : !node || identifier(node) === 'undefined' || (node.type === 'Literal' && node.value === null) ? [] : [node];
+}
+
 /** What a function can return, without looking inside the functions in it. */
 function returned(value: AstNode | undefined): AstNode[] {
   if (!value) return [];
@@ -628,7 +636,7 @@ export function indexFile(source: string, result: ParseResult, facts: SourceFact
       if (known?.init) return readArgument(known.init, at, depth + 1);
       return known ? {} : { text: `{${name}}` };
     }
-    if (node.type === 'NewExpression' && identifier(child(node, 'callee')) === 'URL') return readArgument(children(node, 'arguments')[0], at, depth + 1);
+    if (node.type === 'NewExpression' && /^(?:URL|Request)$/.test(identifier(child(node, 'callee')) ?? '')) return readArgument(children(node, 'arguments')[0], at, depth + 1);
     if (node.type === 'ConditionalExpression') {
       const first = readArgument(child(node, 'consequent'), at, depth + 1);
       return first.text !== undefined ? first : readArgument(child(node, 'alternate'), at, depth + 1);
@@ -647,11 +655,27 @@ export function indexFile(source: string, result: ParseResult, facts: SourceFact
     return { text };
   };
 
+  /** Text of a URL, with the local constants in it filled in. */
+  const filledUrl = (value: AstNode | undefined, at: Position): string | undefined => {
+    const text = template(value, source)?.replace(/\{([\w$]+)\}/g, (all, name: string) => stringValue(unwrap(valueOf(name, at.bindings)?.init)) ?? all);
+    return text !== undefined && looksLikeUrl(text) ? text : undefined;
+  };
+
   /**
-   * Requests such as `fetch(endpoint.url, { method: endpoint.method })`, where a local `endpoint` holds
-   * one object or one of several. Each URL it can hold is a request of its own.
+   * Requests such as `fetch(url)` and `fetch(endpoint.url, { method: endpoint.method })`, where a local constant
+   * holds one value or one of several. Each URL it can hold is a request of its own.
    */
   const readStoredUrl = (site: FactSite, node: AstNode, at: Position) => {
+    const [address] = children(node, 'arguments').map(unwrap);
+    const held = address?.type === 'Identifier' ? valueOf(address.name as string, at.bindings)?.init : address;
+    const urls = eitherSide(held).map((value) => filledUrl(value, at));
+    // One that cannot be read leaves the whole request unread, so that nothing is left out in silence.
+    if (urls.length && !urls.includes(undefined)) {
+      const [first, ...others] = [...new Set(urls as string[])];
+      site.url = first!;
+      index.facts.push(...others.map((url) => ({ ...site, url })));
+      return;
+    }
     const [target, options] = children(node, 'arguments').map(unwrap);
     const stored = (value: AstNode | undefined) => {
       const node = unwrap(value);
@@ -682,7 +706,9 @@ export function indexFile(source: string, result: ParseResult, facts: SourceFact
     const name = dottedName(callee);
     if (!name) return;
     const args = children(node, 'arguments').slice(0, 4).map((item): CallArgument => {
-      const object = unwrap(item);
+      const written = unwrap(item);
+      const held = written?.type === 'Identifier' ? unwrap(valueOf(written.name as string, at.bindings)?.init) : undefined;
+      const object = held?.type === 'ObjectExpression' ? held : written;
       if (object?.type !== 'ObjectExpression') return readArgument(item, at);
       const keys: Record<string, string> = {};
       let param: CallArgument['param'];

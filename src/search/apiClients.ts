@@ -70,7 +70,10 @@ export function findClientRequests(index: CodeIndex): Map<string, FactSite[]> {
           }, 0);
           break;
         }
-        if (site.url) site.url = expand(index, file.absolutePath, site.url);
+        // `fetch(USERS_URL)` with a constant of this file or another one.
+        const named = !site.url && !site.forwards && /^\{[\w$]+\}$/.test(call.args[0]?.text ?? '') ? expand(index, file.absolutePath, call.args[0]!.text!) : undefined;
+        if (named && /^(?:https?:\/\/|\/)/.test(named)) site.url = named;
+        else if (site.url) site.url = expand(index, file.absolutePath, site.url);
         continue;
       }
       const key = call.callee && resolveFunction(index, file.absolutePath, call.callee);

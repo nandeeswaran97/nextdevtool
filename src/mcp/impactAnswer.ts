@@ -7,7 +7,7 @@ import { findImpact, ownerOf, type Dependent, type Impact } from '../search/impa
 import { linkProcedures } from '../search/procedures.js';
 import { findDefinitions, findFile, SearchError, traceApi, type SymbolPlace } from '../search/search.js';
 import { count, pageNote, placeOf, some, type Paging } from './format.js';
-import { earlierState, generatedFiles, type Project } from './project.js';
+import { earlierState, generatedFiles, type EarlierState, type Project } from './project.js';
 import { IMPACT_LISTS } from './tools.js';
 
 export interface ImpactArguments extends Paging { name?: string; file?: string; against?: string; list?: typeof IMPACT_LISTS[number] }
@@ -22,8 +22,12 @@ export function impactAnswer(project: Project, session: string, args: ImpactArgu
 
 /** What the changes since an earlier state reach. */
 async function changesImpact(project: Project, session: string, args: ImpactArguments): Promise<string> {
-  const { index } = project;
-  const { state: before, name, commit } = await earlierState(project, session, args.against?.trim());
+  const earlier = await earlierState(project, session, args.against?.trim());
+  const answer = await impactSince(project, earlier, args);
+  return earlier.missing ? `${earlier.missing} Compared with ${earlier.name} instead.\n\n${answer}` : answer;
+}
+
+async function impactSince({ index }: Project, { state: before, name, commit }: EarlierState, args: ImpactArguments): Promise<string> {
   const { places, changed, added, removed, gone, unfollowed } = findChangedCode(index, before.declarations, await generatedFiles(index, before));
   const scanned = new Set([...changed, ...added, ...removed]);
   const others = (commit ? await changedFiles(index.workspaceRoot, commit).catch(() => []) : [])

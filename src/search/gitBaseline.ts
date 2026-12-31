@@ -49,6 +49,12 @@ export async function scanCommit(project: ScannedProject, commit: string): Promi
   }
 }
 
+/** Does every file that a scan reads have the content it has in this commit? */
+export async function matchesCommit(directory: string, commit: string): Promise<boolean> {
+  // A changed submodule is named by its folder, which has no extension.
+  return !(await changedFiles(directory, commit)).some((file) => NEEDED.test(file) || !path.extname(file));
+}
+
 /** Files that differ from a commit, untracked ones included, as absolute paths. */
 export async function changedFiles(directory: string, commit: string): Promise<string[]> {
   const [tracked, untracked] = await Promise.all([
